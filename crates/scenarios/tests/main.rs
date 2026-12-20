@@ -16,3 +16,5 @@ mod happy_path;
 mod hardening;
 #[path = "suite/properties.rs"]
 mod properties;
+#[path = "suite/wave_zaytherr.rs"]
+mod wave_zaytherr;
