@@ -228,3 +228,64 @@ fn only_the_free_part_of_a_shared_bond_can_be_withdrawn() {
     c.bond.withdraw(&c.supplier, &free);
     assert_eq!(c.bond.bond_of(&c.supplier), (2 * ADVANCE, 2 * ADVANCE));
 }
+
+#[test]
+fn a_pool_in_delivery_still_settles_when_its_supplier_is_suspended() {
+    let c = setup();
+    let pool = c.pool(0);
+    c.fill_standard(pool);
+    c.gb.accept(&c.supplier, &pool, &0);
+    c.gb.dispatch(&c.supplier, &pool, &None);
+
+    // The supplier is suspended while the goods are on the way.
+    c.reg.suspend(
+        &c.admin,
+        &c.supplier,
+        &sp_common::types::Role::Supplier,
+        &soroban_sdk::symbol_short!("test"),
+    );
+
+    // The pool is unaffected: delivery, settlement and payment go through.
+    c.gb.confirm_delivery(&c.organizer, &pool, &420, &h(&c.env, 5));
+    c.advance(48 * 3600);
+    let before = c.bal(&c.supplier);
+    c.gb.settle(&pool);
+    assert_eq!(c.gb.pool(&pool).state, PoolState::Settled);
+    assert!(c.bal(&c.supplier) > before);
+}
+
+#[test]
+fn a_suspended_supplier_cannot_be_offered_new_pools_but_members_can_still_exit_old_ones() {
+    let c = setup();
+    let pool = c.pool(0);
+    let members = c.fill_standard(pool);
+    c.gb.accept(&c.supplier, &pool, &0);
+    c.gb.dispatch(&c.supplier, &pool, &None);
+    c.reg.suspend(
+        &c.admin,
+        &c.supplier,
+        &sp_common::types::Role::Supplier,
+        &soroban_sdk::symbol_short!("test"),
+    );
+
+    // New pools for the suspended supplier are refused.
+    assert_eq!(
+        code!(c.gb.try_create_pool(
+            &c.organizer,
+            &c.terms(),
+            &h(&c.env, 8),
+            &0,
+            &None,
+            &(c.now() + 3 * DAY),
+        )),
+        Some(group_buy::Error::NotVerified as u32)
+    );
+
+    // If the supplier never delivers, every member still gets their money back.
+    c.advance(5 * DAY + 2 * DAY + 1);
+    c.gb.fail_delivery(&pool);
+    for m in &members {
+        assert!(c.gb.claim_refund(m, &pool) > 0);
+    }
+    assert_eq!(c.bal(&c.gb.address), 0);
+}
