@@ -91,3 +91,40 @@ fn close_early_on_an_empty_pool_is_below_moq() {
         Some(group_buy::Error::BelowMoq as u32)
     );
 }
+
+fn accepted_pool(c: &Ctx) -> u64 {
+    let pool = c.pool(0);
+    c.fill_standard(pool);
+    c.gb.accept(&c.supplier, &pool, &0);
+    assert_eq!(c.gb.pool(&pool).state, PoolState::Accepted);
+    pool
+}
+
+#[test]
+fn the_organizer_cannot_cancel_after_the_supplier_accepted() {
+    let c = setup();
+    let pool = accepted_pool(&c);
+    let escrow = c.gb.pool(&pool).escrow_balance;
+
+    assert_eq!(
+        code!(c.gb.try_cancel_pool(&c.organizer, &pool)),
+        Some(group_buy::Error::CannotCancel as u32)
+    );
+    assert_eq!(c.gb.pool(&pool).state, PoolState::Accepted);
+    assert_eq!(c.gb.pool(&pool).escrow_balance, escrow);
+}
+
+#[test]
+fn other_callers_cannot_cancel_an_accepted_pool() {
+    let c = setup();
+    let pool = accepted_pool(&c);
+    let member = c.gb.members(&pool, &0, &1).get(0).unwrap();
+
+    for caller in [&c.supplier, &member] {
+        assert_eq!(
+            code!(c.gb.try_cancel_pool(caller, &pool)),
+            Some(group_buy::Error::NotAdmin as u32)
+        );
+    }
+    assert_eq!(c.gb.pool(&pool).state, PoolState::Accepted);
+}
