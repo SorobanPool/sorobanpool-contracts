@@ -38,6 +38,18 @@ struct Rec {
     level: u32,
     profile_hash: BytesN<32>,
     ver_hash: Option<BytesN<32>>,
+    /// Ledger sequence at registration time (0 for records written before this field existed).
+    registered_at: u32,
+    /// Ledger sequence of the most recent status change (0 for legacy records).
+    status_changed_at: u32,
+}
+
+/// Timestamps exposed by [`Registry::ledger_times`].
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LedgerTimes {
+    pub registered_at: u32,
+    pub status_changed_at: u32,
 }
 
 const C: Symbol = symbol_short!("registry");
@@ -99,6 +111,7 @@ impl Registry {
                 panic_with_error!(&env, Error::AlreadyRegistered);
             }
         }
+        let now = env.ledger().sequence();
         save(
             &env,
             &user,
@@ -108,6 +121,8 @@ impl Registry {
                 level: 0,
                 profile_hash,
                 ver_hash: None,
+                registered_at: now,
+                status_changed_at: now,
             },
         );
         if let Some(c) = cluster {
@@ -125,6 +140,7 @@ impl Registry {
         rec.status = Status::Closed;
         rec.level = 0;
         rec.ver_hash = None;
+        rec.status_changed_at = env.ledger().sequence();
         save(&env, &user, &role, &rec);
         emit(&env, C, events::user_close(&env), user, (role, reason));
     }
@@ -157,6 +173,7 @@ impl Registry {
         rec.status = Status::Verified;
         rec.level = level;
         rec.ver_hash = Some(ver_hash);
+        rec.status_changed_at = env.ledger().sequence();
         save(&env, &user, &role, &rec);
         emit(&env, C, events::USER_ATT, user, (role, level));
     }
@@ -167,6 +184,7 @@ impl Registry {
         rec.status = Status::Registered;
         rec.level = 0;
         rec.ver_hash = None;
+        rec.status_changed_at = env.ledger().sequence();
         save(&env, &user, &role, &rec);
         emit(&env, C, events::USER_REV, user, (role, reason));
     }
@@ -183,6 +201,7 @@ impl Registry {
         }
         let mut rec = load(&env, &user, &role);
         rec.status = Status::Suspended;
+        rec.status_changed_at = env.ledger().sequence();
         save(&env, &user, &role, &rec);
         emit(&env, C, events::USER_SUS, user, (role, reason));
     }
@@ -198,6 +217,7 @@ impl Registry {
         } else {
             Status::Registered
         };
+        rec.status_changed_at = env.ledger().sequence();
         save(&env, &user, &role, &rec);
         emit(&env, C, events::USER_UNS, user, role);
     }
@@ -235,6 +255,19 @@ impl Registry {
 
     pub fn cluster_of(env: Env, user: Address) -> Option<Symbol> {
         env.storage().persistent().get(&Key::Cluster(user))
+    }
+
+    /// Returns the ledger sequence at registration and the ledger sequence of the most recent
+    /// status change. Both fields are 0 for records written before this feature was added.
+    /// Returns `None` when the user has never registered for `role`.
+    pub fn ledger_times(env: Env, user: Address, role: Role) -> Option<LedgerTimes> {
+        env.storage()
+            .persistent()
+            .get::<_, Rec>(&Key::Rec(user, role))
+            .map(|r| LedgerTimes {
+                registered_at: r.registered_at,
+                status_changed_at: r.status_changed_at,
+            })
     }
 }
 

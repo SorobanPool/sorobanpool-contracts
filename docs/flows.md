@@ -183,7 +183,23 @@ sequenceDiagram
     GB-->>GB: emit refund(pool_id, member, amount)  [dispute credit if ruled in member's favour]
 ```
 
-### 4a. Arbiter selection and conflicts of interest
+### 4a. Deposit refund and forfeiture rules
+
+When a dispute is opened the opener pays a deposit into the contract. How that deposit is returned depends on the outcome and who opened the dispute.
+
+| Opener side | Outcome | Deposit goes to |
+|---|---|---|
+| Member / Organizer | `ReleaseToSupplier` (opener lost) | Pool supplier |
+| Member / Organizer | `RefundMember(0)` (opener lost) | Pool supplier |
+| Member / Organizer | `RefundMember(n > 0)` (opener won at least partial refund) | Opener |
+| Member / Organizer | `Split(bp)` (opener always treated as winner) | Opener |
+| Member / Organizer | `RefundPool` (opener won) | Opener |
+| Supplier | `ReleaseToSupplier` (supplier wins) | Opener (supplier) |
+| Supplier | Any other outcome (supplier lost) | Pool organizer |
+
+A deposit of zero (when `deposit_deposit_min == 0` and the percentage rounds down to 0) is never transferred.
+
+### 4b. Arbiter selection and conflicts of interest
 
 #### Who may arbitrate
 
