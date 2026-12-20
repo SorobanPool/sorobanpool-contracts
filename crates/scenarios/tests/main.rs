@@ -20,6 +20,8 @@ mod footprint;
 mod wave_joyee730;
 #[path = "suite/fuzz.rs"]
 mod fuzz;
+#[path = "suite/wave_rufusgiwa.rs"]
+mod wave_rufusgiwa;
 #[path = "suite/happy_path.rs"]
 mod happy_path;
 #[path = "suite/hardening.rs"]
