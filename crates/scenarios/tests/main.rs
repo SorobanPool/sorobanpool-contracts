@@ -1,5 +1,7 @@
 #[path = "suite/budget.rs"]
 mod budget;
+#[path = "suite/wave_adetomiwa21.rs"]
+mod wave_adetomiwa21;
 #[path = "suite/coverage.rs"]
 mod coverage;
 #[path = "suite/disputes_and_bond.rs"]
