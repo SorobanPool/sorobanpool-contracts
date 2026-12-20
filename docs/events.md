@@ -16,7 +16,7 @@ Short symbols are limited to 9 characters, so some brief names are abbreviated. 
 | registry | `user_rev` / `user_sus` / `user_close` | user | `(role, reason)` |
 | registry | `user_uns` | user | role |
 | rep | `rep_upd` | subject | `(role, event, tier)` |
-| rep | `rep_corrected` | subject | `(role, counter, delta, reason)` |
+| rep | `rep_corrected` | subject | `(role, counter, delta, reason)` — `delta` is in `1..=1_000` |
 | bond | `deposit` / `withdraw` | supplier | amount |
 | bond | `slashed` | supplier | `(requested, slashed)` |
 | group_buy | `pool_new` | pool id | `(organizer, supplier, offer_hash, hub_hash)` |

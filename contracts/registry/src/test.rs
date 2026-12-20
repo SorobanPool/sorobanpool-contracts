@@ -187,6 +187,7 @@ fn attest_fails_for_non_attestor_and_for_unregistered_user() {
     c.reg
         .attest(&attestor, &user, &Role::Trader, &h(&c.env, 4), &1);
     assert_eq!(c.reg.status(&user, &Role::Trader), Status::Verified);
+}
 
 // Issue #334: cluster_of lifecycle
 #[test]
@@ -213,9 +214,38 @@ fn cluster_of_unset_set_and_cleared_on_reregister() {
     assert_eq!(c.reg.cluster_of(&user), None);
 }
 
-// Issue #335: unsuspend only restores roles that were suspended, not closed
+// Issue #335: unsuspend only restores roles that were suspended, not closed.
 #[test]
 fn unsuspend_on_closed_fails_and_level_is_preserved_through_suspension() {
+    let c = setup();
+    let attestor = Address::generate(&c.env);
+    c.cfg.set_attestor(&attestor, &true);
+    let user = Address::generate(&c.env);
+
+    // unsuspend on Closed fails.
+    c.reg.register(&user, &Role::Trader, &h(&c.env, 1), &None);
+    c.reg
+        .close(&c.admin, &user, &Role::Trader, &symbol_short!("retired"));
+    assert_eq!(c.reg.status(&user, &Role::Trader), Status::Closed);
+    assert!(c.reg.try_unsuspend(&c.admin, &user, &Role::Trader).is_err());
+
+    // unsuspend on Suspended succeeds and restores to Verified when level > 0.
+    let user2 = Address::generate(&c.env);
+    c.reg.register(&user2, &Role::Trader, &h(&c.env, 2), &None);
+    c.reg
+        .attest(&attestor, &user2, &Role::Trader, &h(&c.env, 3), &2);
+    assert_eq!(c.reg.level(&user2, &Role::Trader), 2);
+    c.reg
+        .suspend(&c.admin, &user2, &Role::Trader, &symbol_short!("fraud"));
+    assert_eq!(c.reg.status(&user2, &Role::Trader), Status::Suspended);
+    // Level must be unchanged after suspension.
+    assert_eq!(c.reg.level(&user2, &Role::Trader), 2);
+    c.reg.unsuspend(&c.admin, &user2, &Role::Trader);
+    // Restores to Verified because level > 0.
+    assert_eq!(c.reg.status(&user2, &Role::Trader), Status::Verified);
+    // Level still unchanged after unsuspend.
+    assert_eq!(c.reg.level(&user2, &Role::Trader), 2);
+}
 
 // Issue #333: empty input returns empty output; maximum batch accepted; one over maximum rejected.
 #[test]
@@ -254,47 +284,73 @@ fn revoke_lowers_level_and_subsequent_attest_allowed() {
     c.cfg.set_attestor(&attestor, &true);
     let user = Address::generate(&c.env);
 
-    // unsuspend on Closed fails.
-    c.reg.register(&user, &Role::Trader, &h(&c.env, 1), &None);
-    c.reg
-        .close(&c.admin, &user, &Role::Trader, &symbol_short!("retired"));
-    assert_eq!(c.reg.status(&user, &Role::Trader), Status::Closed);
-    assert!(c.reg.try_unsuspend(&c.admin, &user, &Role::Trader).is_err());
-
-    // unsuspend on Suspended succeeds.
-    let user2 = Address::generate(&c.env);
-    c.reg.register(&user2, &Role::Trader, &h(&c.env, 2), &None);
-    c.reg
-        .attest(&attestor, &user2, &Role::Trader, &h(&c.env, 3), &2);
-    assert_eq!(c.reg.level(&user2, &Role::Trader), 2);
-    c.reg
-        .suspend(&c.admin, &user2, &Role::Trader, &symbol_short!("fraud"));
-    assert_eq!(c.reg.status(&user2, &Role::Trader), Status::Suspended);
-
-    // Level must be unchanged after suspension.
-    assert_eq!(c.reg.level(&user2, &Role::Trader), 2);
-
-    c.reg.unsuspend(&c.admin, &user2, &Role::Trader);
-    // Restores to Verified because level > 0.
-    assert_eq!(c.reg.status(&user2, &Role::Trader), Status::Verified);
-    // Level still unchanged after unsuspend.
-    assert_eq!(c.reg.level(&user2, &Role::Trader), 2);
-
     c.reg.register(&user, &Role::Supplier, &h(&c.env, 1), &None);
     c.reg
         .attest(&attestor, &user, &Role::Supplier, &h(&c.env, 2), &2);
     assert_eq!(c.reg.level(&user, &Role::Supplier), 2);
     assert_eq!(c.reg.status(&user, &Role::Supplier), Status::Verified);
 
-    // revoke drops level back to 0 and status back to Registered
+    // revoke drops level back to 0 and status back to Registered.
     c.reg
         .revoke(&c.admin, &user, &Role::Supplier, &symbol_short!("kyc_exp"));
     assert_eq!(c.reg.level(&user, &Role::Supplier), 0);
     assert_eq!(c.reg.status(&user, &Role::Supplier), Status::Registered);
 
-    // attest is accepted again after revoke
+    // attest is accepted again after revoke.
     c.reg
         .attest(&attestor, &user, &Role::Supplier, &h(&c.env, 3), &1);
     assert_eq!(c.reg.level(&user, &Role::Supplier), 1);
     assert_eq!(c.reg.status(&user, &Role::Supplier), Status::Verified);
+}
+
+// Issue #336: ledger_times returns registration ledger and last status-change ledger.
+#[test]
+fn ledger_times_records_registration_and_status_changes() {
+    let c = setup();
+    let attestor = Address::generate(&c.env);
+    c.cfg.set_attestor(&attestor, &true);
+    let user = Address::generate(&c.env);
+
+    // Not registered yet — view returns None.
+    assert_eq!(c.reg.ledger_times(&user, &Role::Trader), None);
+
+    // Registration sets both fields to the current ledger sequence.
+    c.reg.register(&user, &Role::Trader, &h(&c.env, 1), &None);
+    let t0 = c.reg.ledger_times(&user, &Role::Trader).unwrap();
+    assert!(t0.registered_at > 0);
+    assert_eq!(t0.registered_at, t0.status_changed_at);
+
+    // Attest changes status_changed_at but not registered_at.
+    c.reg
+        .attest(&attestor, &user, &Role::Trader, &h(&c.env, 2), &1);
+    let t1 = c.reg.ledger_times(&user, &Role::Trader).unwrap();
+    assert_eq!(t1.registered_at, t0.registered_at);
+    assert!(t1.status_changed_at >= t0.status_changed_at);
+
+    // Suspend changes status_changed_at.
+    c.reg
+        .suspend(&c.admin, &user, &Role::Trader, &symbol_short!("test"));
+    let t2 = c.reg.ledger_times(&user, &Role::Trader).unwrap();
+    assert_eq!(t2.registered_at, t0.registered_at);
+    assert!(t2.status_changed_at >= t1.status_changed_at);
+
+    // Unsuspend changes status_changed_at.
+    c.reg.unsuspend(&c.admin, &user, &Role::Trader);
+    let t3 = c.reg.ledger_times(&user, &Role::Trader).unwrap();
+    assert_eq!(t3.registered_at, t0.registered_at);
+    assert!(t3.status_changed_at >= t2.status_changed_at);
+
+    // Revoke changes status_changed_at.
+    c.reg
+        .revoke(&c.admin, &user, &Role::Trader, &symbol_short!("kyc_bad"));
+    let t4 = c.reg.ledger_times(&user, &Role::Trader).unwrap();
+    assert_eq!(t4.registered_at, t0.registered_at);
+    assert!(t4.status_changed_at >= t3.status_changed_at);
+
+    // Close changes status_changed_at.
+    c.reg
+        .close(&c.admin, &user, &Role::Trader, &symbol_short!("done"));
+    let t5 = c.reg.ledger_times(&user, &Role::Trader).unwrap();
+    assert_eq!(t5.registered_at, t0.registered_at);
+    assert!(t5.status_changed_at >= t4.status_changed_at);
 }

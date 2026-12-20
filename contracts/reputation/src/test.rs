@@ -303,3 +303,135 @@ fn tier_history_ring_buffer_caps_at_tier_history_cap() {
     let three = c.tier_history(&s, &Role::Supplier, &3);
     assert_eq!(three.len(), 3);
 }
+
+// Issue #338: tier computation is safe when all counters are at u32::MAX.
+#[test]
+fn tier_computation_safe_at_u32_max_counters() {
+    // All counters at max: lost_bp = MAX/MAX = 10000 bp (100%), on_time_bp = MAX/(MAX+MAX) = 5000 bp.
+    // Both exceed tier-2 thresholds so the supplier lands on tier 0.
+    // The key requirement is no panic / overflow.
+    let max_stats = RepStats {
+        pools_settled: u32::MAX,
+        pools_failed: u32::MAX,
+        on_time: u32::MAX,
+        late: u32::MAX,
+        disputes_opened: u32::MAX,
+        disputes_won: u32::MAX,
+        disputes_lost: u32::MAX,
+        short_deliveries: u32::MAX,
+        pickups_confirmed: u32::MAX,
+        first_active_at: 0,
+        last_failed_at: 0,
+    };
+
+    // No panic is the primary acceptance criterion for all three roles.
+    let _ = compute_tier(Role::Supplier, &max_stats, u64::MAX);
+    let _ = compute_tier(Role::Organizer, &max_stats, u64::MAX);
+    let _ = compute_tier(Role::Trader, &max_stats, u64::MAX);
+
+    // With disputes_lost == MAX and pools_settled == MAX, lost_bp == 10_000 >= 500,
+    // so the tier must be 0 for all roles (all dispute-sensitive branches are blocked).
+    assert_eq!(compute_tier(Role::Supplier, &max_stats, u64::MAX), 0);
+    assert_eq!(compute_tier(Role::Organizer, &max_stats, u64::MAX), 0);
+    assert_eq!(compute_tier(Role::Trader, &max_stats, u64::MAX), 0);
+
+    // Supplier with MAX settled and zero losses should still compute a valid tier
+    // (no overflow in the ratio arithmetic).
+    let clean_max = RepStats {
+        pools_settled: u32::MAX,
+        pools_failed: 0,
+        on_time: u32::MAX,
+        late: 0,
+        disputes_opened: 0,
+        disputes_won: 0,
+        disputes_lost: 0,
+        short_deliveries: 0,
+        pickups_confirmed: 0,
+        first_active_at: 1,
+        last_failed_at: 0,
+    };
+    // on_time_bp = MAX/(MAX+0) = 10_000 >= 9500, lost_bp = 0, months = 0 → tier 2
+    // (months check prevents tier 3 when first_active_at == 1 and now == u64::MAX).
+    let tier = compute_tier(Role::Supplier, &clean_max, u64::MAX);
+    assert!(tier >= 2, "expected at least tier 2, got {tier}");
+}
+
+// Issue #339: correct only accepts deltas in the documented range 1..=MAX_CORRECTION (1_000).
+// - delta == 0 is InvalidCorrection
+// - delta == 1 (minimum) succeeds
+// - delta == MAX_CORRECTION (1_000) succeeds
+// - delta == MAX_CORRECTION + 1 (1_001) is CorrectionTooLarge
+// - delta that would underflow (delta > current counter) is CorrectionUnderflow
+#[test]
+fn correct_range_boundaries() {
+    let (env, c, gb, admin) = setup();
+    let who = Address::generate(&env);
+
+    // Seed the counter high enough so we don't hit underflow during boundary checks.
+    rec(&c, &gb, &who, Role::Supplier, symbol_short!("settled"), MAX_CORRECTION);
+    assert_eq!(c.stats(&who, &Role::Supplier).pools_settled, MAX_CORRECTION);
+
+    // delta == 0 → InvalidCorrection.
+    assert!(c
+        .try_correct(
+            &admin,
+            &who,
+            &Role::Supplier,
+            &symbol_short!("settled"),
+            &0,
+            &symbol_short!("fix")
+        )
+        .is_err());
+
+    // delta == MAX_CORRECTION + 1 → CorrectionTooLarge.
+    assert!(c
+        .try_correct(
+            &admin,
+            &who,
+            &Role::Supplier,
+            &symbol_short!("settled"),
+            &(MAX_CORRECTION + 1),
+            &symbol_short!("fix")
+        )
+        .is_err());
+
+    // delta == 1 (minimum valid) → succeeds.
+    c.correct(
+        &admin,
+        &who,
+        &Role::Supplier,
+        &symbol_short!("settled"),
+        &1,
+        &symbol_short!("fix"),
+    );
+    assert_eq!(
+        c.stats(&who, &Role::Supplier).pools_settled,
+        MAX_CORRECTION - 1
+    );
+
+    // delta == MAX_CORRECTION (maximum valid) → succeeds when counter is large enough.
+    // Re-seed so MAX_CORRECTION units are available.
+    rec(&c, &gb, &who, Role::Supplier, symbol_short!("settled"), 1);
+    assert_eq!(c.stats(&who, &Role::Supplier).pools_settled, MAX_CORRECTION);
+    c.correct(
+        &admin,
+        &who,
+        &Role::Supplier,
+        &symbol_short!("settled"),
+        &MAX_CORRECTION,
+        &symbol_short!("fix"),
+    );
+    assert_eq!(c.stats(&who, &Role::Supplier).pools_settled, 0);
+
+    // delta > current counter → CorrectionUnderflow.
+    assert!(c
+        .try_correct(
+            &admin,
+            &who,
+            &Role::Supplier,
+            &symbol_short!("settled"),
+            &1,
+            &symbol_short!("fix")
+        )
+        .is_err());
+}
