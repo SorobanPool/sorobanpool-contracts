@@ -16,3 +16,5 @@ mod happy_path;
 mod hardening;
 #[path = "suite/properties.rs"]
 mod properties;
+#[path = "suite/wave_devlukmanadekunle_tech.rs"]
+mod wave_devlukmanadekunle_tech;
