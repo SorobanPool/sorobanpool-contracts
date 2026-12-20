@@ -12,6 +12,8 @@ mod footprint;
 mod fuzz;
 #[path = "suite/happy_path.rs"]
 mod happy_path;
+#[path = "suite/wave_oladayo2222.rs"]
+mod wave_oladayo2222;
 #[path = "suite/hardening.rs"]
 mod hardening;
 #[path = "suite/properties.rs"]
