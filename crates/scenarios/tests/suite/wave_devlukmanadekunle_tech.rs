@@ -228,3 +228,62 @@ fn a_dispute_loss_reduces_what_the_supplier_is_paid() {
     let undisputed = (420 - 10) * price;
     assert_eq!(paid, undisputed - undisputed * platform_fee_bp / 10_000);
 }
+
+use sp_common::types::DisputeReason;
+
+fn open_dispute() -> (Ctx, u64, u64) {
+    let c = setup();
+    let pool = c.pool(0);
+    let members = c.fill_standard(pool);
+    c.deliver(pool, 420);
+    let id = c.dis.open(
+        &members[0],
+        &pool,
+        &DisputeReason::Damaged,
+        &10,
+        &h(&c.env, 3),
+    );
+    (c, pool, id)
+}
+
+#[test]
+fn a_removed_arbiter_can_no_longer_resolve_but_a_replacement_can() {
+    let (c, _pool, id) = open_dispute();
+    c.cfg.set_arbiter(&c.arbiter, &false);
+
+    assert_eq!(
+        code!(c.dis.try_resolve(
+            &c.arbiter,
+            &id,
+            &sp_common::types::Outcome::ReleaseToSupplier,
+            &h(&c.env, 4)
+        )),
+        Some(disputes::Error::NotArbiter as u32)
+    );
+    assert!(!c.dis.dispute(&id).resolved);
+
+    // A newly appointed arbiter takes over the same dispute.
+    let replacement = Address::generate(&c.env);
+    c.cfg.set_arbiter(&replacement, &true);
+    c.dis.resolve(
+        &replacement,
+        &id,
+        &sp_common::types::Outcome::ReleaseToSupplier,
+        &h(&c.env, 4),
+    );
+    assert!(c.dis.dispute(&id).resolved);
+}
+
+#[test]
+fn with_no_arbiter_left_the_sla_timeout_still_resolves_the_dispute() {
+    let (c, pool, id) = open_dispute();
+    c.cfg.set_arbiter(&c.arbiter, &false);
+
+    let sla = c.cfg.get_params().arbitration_sla_secs;
+    c.advance(sla + 1);
+    c.dis.timeout(&id);
+
+    assert!(c.dis.dispute(&id).resolved);
+    // The frozen amount was released by the timeout rather than left stuck.
+    assert_eq!(c.gb.pool(&pool).frozen_amount, 0);
+}
