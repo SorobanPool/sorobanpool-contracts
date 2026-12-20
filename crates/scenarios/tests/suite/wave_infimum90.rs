@@ -86,3 +86,55 @@ fn a_member_who_withdrew_keeps_their_slot_in_the_listing() {
     assert_eq!(listed.get(1).unwrap(), members[1]);
     assert_eq!(listed.get(2).unwrap(), members[2]);
 }
+
+use sp_common::math::{bp_of, round_supplier_payable};
+
+#[test]
+fn organizer_at_the_fee_cap_and_the_member_cap_is_paid_and_refunded_exactly() {
+    let c = setup();
+    let max_fee = c.cfg.get_params().max_organizer_fee_bp;
+    let pool = c.pool(max_fee);
+    c.mint.mint(&c.organizer, &(1_000 * USDC));
+
+    c.gb.commit(&c.trader(), &pool, &100);
+    // The pool allows 250 units per member, which is also the 50% share cap of 500.
+    assert_eq!(
+        code!(c.gb.try_commit(&c.organizer, &pool, &251)),
+        Some(group_buy::Error::OverMemberLimit as u32)
+    );
+    c.gb.commit(&c.organizer, &pool, &250);
+    c.gb.commit(&c.trader(), &pool, &100);
+    c.gb.commit(&c.trader(), &pool, &50); // 500 units: the pool maximum
+    if c.gb.pool(&pool).state == PoolState::Open {
+        c.advance(3 * DAY);
+        c.gb.close(&pool);
+    }
+
+    c.deliver(pool, 500);
+    let p = c.gb.pool(&pool);
+    let gross = 500 * p.final_price;
+    let org_fee = bp_of(gross, p.organizer_fee_bp).unwrap();
+    let supplier_before = c.bal(&c.supplier);
+    let organizer_before = c.bal(&c.organizer);
+
+    c.advance(48 * 3600);
+    c.gb.settle(&pool);
+
+    assert_eq!(c.bal(&c.organizer) - organizer_before, org_fee);
+    assert_eq!(
+        c.bal(&c.supplier) - supplier_before,
+        round_supplier_payable(gross, p.organizer_fee_bp + p.platform_fee_bp).unwrap()
+    );
+
+    // As a member the organizer is also refunded the gap to the final price.
+    let refund = c.gb.refundable_of(&pool, &c.organizer);
+    assert!(refund > 0);
+    let before_claim = c.bal(&c.organizer);
+    assert_eq!(c.gb.claim_refund(&c.organizer, &pool), refund);
+    assert_eq!(c.bal(&c.organizer) - before_claim, refund);
+
+    // Everyone else claims and nothing is left behind.
+    c.gb.push_refunds(&pool, &50);
+    c.gb.sweep_dust(&pool);
+    assert_eq!(c.bal(&c.gb.address), 0);
+}
