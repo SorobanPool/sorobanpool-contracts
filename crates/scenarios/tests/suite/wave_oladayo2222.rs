@@ -71,3 +71,33 @@ fn current_tier_changes_exactly_at_each_threshold() {
         tier(index, price, total);
     }
 }
+
+#[test]
+fn commit_with_zero_units_is_rejected_and_charges_nothing() {
+    let c = setup();
+    let pool = c.pool(0);
+    let member = c.trader();
+    let before = c.bal(&member);
+
+    assert_eq!(
+        code!(c.gb.try_commit(&member, &pool, &0)),
+        Some(group_buy::Error::ZeroUnits as u32)
+    );
+    assert_eq!(c.bal(&member), before);
+    assert_eq!(c.gb.pool(&pool).total_units, 0);
+    assert!(c.gb.commitment(&pool, &member).is_none());
+}
+
+#[test]
+fn increase_with_zero_extra_units_is_rejected_for_a_committed_member() {
+    let c = setup();
+    let pool = c.pool(0);
+    let member = c.trader();
+    c.gb.commit(&member, &pool, &10);
+
+    assert_eq!(
+        code!(c.gb.try_increase(&member, &pool, &0)),
+        Some(group_buy::Error::ZeroUnits as u32)
+    );
+    assert_eq!(c.gb.commitment(&pool, &member).unwrap().units, 10);
+}
