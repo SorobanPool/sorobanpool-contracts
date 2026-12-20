@@ -94,3 +94,66 @@ fn a_sixth_tier_is_rejected() {
     // Five of them are fine, so the limit is exactly five.
     assert!(create_with_tiers(&c, &six[..5]).is_ok());
 }
+
+use soroban_sdk::Address as SorobanAddress;
+
+const CPU_LIMIT: u64 = 400_000_000;
+const MEM_LIMIT: u64 = 41_943_040;
+
+/// Runs `f` and fails if it used more than `pct` percent of the per-transaction limits.
+fn measured<R>(c: &Ctx, label: &str, pct: u64, f: impl FnOnce() -> R) -> R {
+    let mut budget = c.env.cost_estimate().budget();
+    budget.reset_tracker();
+    let result = f();
+    let (cpu, mem) = (budget.cpu_instruction_cost(), budget.memory_bytes_cost());
+    assert!(cpu < CPU_LIMIT * pct / 100, "{label} cpu {cpu} over {pct}%");
+    assert!(mem < MEM_LIMIT * pct / 100, "{label} mem {mem} over {pct}%");
+    result
+}
+
+#[test]
+fn a_full_pool_with_a_shortfall_allocates_settles_and_refunds_within_budget() {
+    let c = setup();
+    c.env.cost_estimate().budget().reset_unlimited();
+    let max_members = c.cfg.get_params().max_members_per_pool as usize;
+    let pool = c.pool(100);
+    let members: std::vec::Vec<SorobanAddress> = (0..max_members).map(|_| c.trader()).collect();
+    for member in &members {
+        c.gb.commit(member, &pool, &2);
+    }
+    // The pool is full: one more member is turned away.
+    assert_eq!(
+        code!(c.gb.try_commit(&c.trader(), &pool, &2)),
+        Some(group_buy::Error::TooManyMembers as u32)
+    );
+
+    c.advance(3 * DAY);
+    c.gb.close(&pool);
+    let ordered = 2 * max_members as u32;
+    c.deliver(pool, ordered - 1); // one unit short, so allocation has to page through everyone
+
+    // Allocation in pages of 25 members stays well inside the limits.
+    let mut pages = 0;
+    while !measured(&c, "allocate_shortfall(25)", 80, || {
+        c.gb.allocate_shortfall(&pool, &25)
+    }) {
+        pages += 1;
+        assert!(pages <= max_members / 25, "allocation did not finish");
+    }
+    let allocated: u32 = members
+        .iter()
+        .map(|m| c.gb.allocated_units_of(&pool, m))
+        .sum();
+    assert_eq!(allocated, ordered - 1);
+
+    c.advance(48 * 3600);
+    measured(&c, "settle", 50, || c.gb.settle(&pool));
+
+    // Keeper pages pay everyone and leave nothing behind.
+    let mut visited = 0;
+    while visited < max_members {
+        visited += measured(&c, "push_refunds(25)", 80, || c.gb.push_refunds(&pool, &25)) as usize;
+    }
+    c.gb.sweep_dust(&pool);
+    assert_eq!(c.bal(&c.gb.address), 0);
+}
