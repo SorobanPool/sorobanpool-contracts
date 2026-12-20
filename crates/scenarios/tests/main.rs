@@ -8,6 +8,8 @@ mod coverage;
 mod wave_sweetsoul21;
 #[path = "suite/disputes_and_bond.rs"]
 mod disputes_and_bond;
+#[path = "suite/wave_feyisara2108.rs"]
+mod wave_feyisara2108;
 #[path = "suite/failures_and_rules.rs"]
 mod failures_and_rules;
 #[path = "suite/footprint.rs"]
