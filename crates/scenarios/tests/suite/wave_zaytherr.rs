@@ -113,3 +113,38 @@ fn the_first_tier_must_start_at_the_moq() {
         bad
     );
 }
+
+#[test]
+fn a_pool_at_exactly_moq_is_filled_when_the_deadline_passes() {
+    let c = setup();
+    let pool = c.pool(0);
+    c.gb.commit(&c.trader(), &pool, &60);
+    c.gb.commit(&c.trader(), &pool, &40); // 100 units: exactly the MOQ
+
+    c.advance(3 * DAY);
+    c.gb.close(&pool);
+
+    let p = c.gb.pool(&pool);
+    assert_eq!(p.state, PoolState::Filled);
+    assert_ne!(p.state, PoolState::Expired);
+    assert_ne!(p.state, PoolState::Failed);
+    assert_eq!(p.total_units, 100);
+    assert!(p.filled_at > 0);
+    // The supplier can accept it and nobody is owed a refund yet.
+    c.gb.accept(&c.supplier, &pool, &0);
+    assert_eq!(c.gb.pool(&pool).state, PoolState::Accepted);
+}
+
+#[test]
+fn one_unit_below_moq_expires_and_refunds_instead() {
+    let c = setup();
+    let pool = c.pool(0);
+    let member = c.trader();
+    c.gb.commit(&member, &pool, &99);
+
+    c.advance(3 * DAY);
+    c.gb.close(&pool);
+
+    assert_eq!(c.gb.pool(&pool).state, PoolState::Expired);
+    assert!(c.gb.claim_refund(&member, &pool) > 0);
+}
