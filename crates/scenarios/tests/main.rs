@@ -12,6 +12,8 @@ mod disputes_and_bond;
 mod wave_feyisara2108;
 #[path = "suite/failures_and_rules.rs"]
 mod failures_and_rules;
+#[path = "suite/wave_tosemcartel.rs"]
+mod wave_tosemcartel;
 #[path = "suite/footprint.rs"]
 mod footprint;
 #[path = "suite/fuzz.rs"]
