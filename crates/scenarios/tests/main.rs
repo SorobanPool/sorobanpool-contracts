@@ -32,3 +32,5 @@ mod hardening;
 mod wave_infimum90;
 #[path = "suite/properties.rs"]
 mod properties;
+#[path = "suite/wave_zaytherr.rs"]
+mod wave_zaytherr;
