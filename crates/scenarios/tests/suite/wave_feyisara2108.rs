@@ -58,3 +58,32 @@ fn a_second_dispatch_with_a_different_waybill_changes_nothing() {
     );
     assert_eq!(c.gb.pool(&pool), before);
 }
+
+/// A dispatched standard pool whose organizer-confirmation deadline has passed.
+fn past_confirm_deadline() -> (Ctx, u64, [Address; 4]) {
+    let c = setup();
+    let pool = c.pool(0);
+    let t = c.fill_standard(pool);
+    c.gb.accept(&c.supplier, &pool, &0);
+    c.gb.dispatch(&c.supplier, &pool, &None);
+    c.set_time(c.gb.confirm_deadline(&pool) + 1);
+    (c, pool, t)
+}
+
+#[test]
+fn a_member_cannot_confirm_delivery_twice() {
+    let (c, pool, t) = past_confirm_deadline();
+
+    // 60 of 420 units is below the 50% needed to deliver the pool.
+    c.gb.member_confirm_delivery(&t[0], &pool);
+    assert_eq!(c.gb.pool(&pool).confirm_units, 60);
+
+    assert_eq!(
+        code!(c.gb.try_member_confirm_delivery(&t[0], &pool)),
+        Some(group_buy::Error::AlreadyConfirmed as u32)
+    );
+    // The repeat did not add the member's weight again.
+    let after = c.gb.pool(&pool);
+    assert_eq!(after.confirm_units, 60);
+    assert_eq!(after.state, PoolState::Dispatched);
+}
