@@ -549,3 +549,263 @@ fn unpause_event_payload() {
     });
     assert!(found, "unpaused event not emitted");
 }
+
+#[test]
+fn set_params_organizer_fee_rejects_above_hard_cap() {
+    let (_e, c, _admin) = setup();
+
+    let caps = c.get_hard_caps();
+    assert_eq!(caps.max_organizer_fee_bp, sp_common::types::caps::ORGANIZER_FEE_BP);
+
+    let mut p_at_cap = c.get_params();
+    p_at_cap.max_organizer_fee_bp = caps.max_organizer_fee_bp;
+    assert!(c.try_set_params(&p_at_cap).is_ok());
+    assert_eq!(c.get_params().max_organizer_fee_bp, caps.max_organizer_fee_bp);
+
+    let mut p_over_cap = c.get_params();
+    p_over_cap.max_organizer_fee_bp = caps.max_organizer_fee_bp + 1;
+    assert_eq!(c.try_set_params(&p_over_cap), Err(Ok(Error::ParamsExceedHardCap.into())));
+    assert_eq!(c.get_params().max_organizer_fee_bp, caps.max_organizer_fee_bp);
+}
+
+#[test]
+fn set_params_is_admin_only_after_admin_handover() {
+    let e = Env::default();
+    let old_admin = Address::generate(&e);
+    let new_admin = Address::generate(&e);
+    let id = e.register(
+        Config,
+        (&old_admin, Address::generate(&e), Address::generate(&e)),
+    );
+    let c = ConfigClient::new(&e, &id);
+
+    e.mock_auths(&[soroban_sdk::testutils::MockAuth {
+        address: &old_admin,
+        invoke: &soroban_sdk::testutils::MockAuthInvoke {
+            contract: &id,
+            fn_name: "propose_admin",
+            args: (&new_admin,).into_val(&e),
+            sub_invokes: &[],
+        },
+    }]);
+    c.propose_admin(&new_admin);
+    assert_eq!(c.proposed_admin(), Some(new_admin.clone()));
+
+    e.mock_auths(&[soroban_sdk::testutils::MockAuth {
+        address: &new_admin,
+        invoke: &soroban_sdk::testutils::MockAuthInvoke {
+            contract: &id,
+            fn_name: "accept_admin",
+            args: ().into_val(&e),
+            sub_invokes: &[],
+        },
+    }]);
+    c.accept_admin();
+    assert_eq!(c.admin(), new_admin);
+    assert_eq!(c.proposed_admin(), None);
+
+    let mut p = c.get_params();
+    p.platform_fee_bp = 200;
+
+    e.mock_auths(&[soroban_sdk::testutils::MockAuth {
+        address: &old_admin,
+        invoke: &soroban_sdk::testutils::MockAuthInvoke {
+            contract: &id,
+            fn_name: "set_params",
+            args: (&p,).into_val(&e),
+            sub_invokes: &[],
+        },
+    }]);
+    assert!(c.try_set_params(&p).is_err());
+    assert_ne!(c.get_params().platform_fee_bp, 200);
+
+    e.mock_auths(&[soroban_sdk::testutils::MockAuth {
+        address: &new_admin,
+        invoke: &soroban_sdk::testutils::MockAuthInvoke {
+            contract: &id,
+            fn_name: "set_params",
+            args: (&p,).into_val(&e),
+            sub_invokes: &[],
+        },
+    }]);
+    c.set_params(&p);
+    assert_eq!(c.get_params().platform_fee_bp, 200);
+}
+
+#[test]
+fn cancel_admin_proposal_clears_proposed_and_blocks_accept() {
+    let e = Env::default();
+    let admin = Address::generate(&e);
+    let candidate_one = Address::generate(&e);
+    let candidate_two = Address::generate(&e);
+    let id = e.register(
+        Config,
+        (&admin, Address::generate(&e), Address::generate(&e)),
+    );
+    let c = ConfigClient::new(&e, &id);
+
+    e.mock_auths(&[soroban_sdk::testutils::MockAuth {
+        address: &admin,
+        invoke: &soroban_sdk::testutils::MockAuthInvoke {
+            contract: &id,
+            fn_name: "propose_admin",
+            args: (&candidate_one,).into_val(&e),
+            sub_invokes: &[],
+        },
+    }]);
+    c.propose_admin(&candidate_one);
+    assert_eq!(c.proposed_admin(), Some(candidate_one.clone()));
+
+    e.mock_auths(&[soroban_sdk::testutils::MockAuth {
+        address: &admin,
+        invoke: &soroban_sdk::testutils::MockAuthInvoke {
+            contract: &id,
+            fn_name: "cancel_admin_proposal",
+            args: ().into_val(&e),
+            sub_invokes: &[],
+        },
+    }]);
+    c.cancel_admin_proposal();
+    assert_eq!(c.proposed_admin(), None);
+
+    e.mock_auths(&[soroban_sdk::testutils::MockAuth {
+        address: &candidate_one,
+        invoke: &soroban_sdk::testutils::MockAuthInvoke {
+            contract: &id,
+            fn_name: "accept_admin",
+            args: ().into_val(&e),
+            sub_invokes: &[],
+        },
+    }]);
+    assert_eq!(c.try_accept_admin(), Err(Ok(Error::NoAdminProposal.into())));
+    assert_eq!(c.admin(), admin);
+    assert_eq!(c.proposed_admin(), None);
+
+    e.mock_auths(&[soroban_sdk::testutils::MockAuth {
+        address: &admin,
+        invoke: &soroban_sdk::testutils::MockAuthInvoke {
+            contract: &id,
+            fn_name: "propose_admin",
+            args: (&candidate_two,).into_val(&e),
+            sub_invokes: &[],
+        },
+    }]);
+    c.propose_admin(&candidate_two);
+    assert_eq!(c.proposed_admin(), Some(candidate_two.clone()));
+
+    e.mock_auths(&[soroban_sdk::testutils::MockAuth {
+        address: &candidate_two,
+        invoke: &soroban_sdk::testutils::MockAuthInvoke {
+            contract: &id,
+            fn_name: "accept_admin",
+            args: ().into_val(&e),
+            sub_invokes: &[],
+        },
+    }]);
+    c.accept_admin();
+    assert_eq!(c.admin(), candidate_two);
+    assert_eq!(c.proposed_admin(), None);
+}
+
+#[test]
+fn propose_admin_overwrites_previous_proposal() {
+    let e = Env::default();
+    let admin = Address::generate(&e);
+    let first = Address::generate(&e);
+    let second = Address::generate(&e);
+    let id = e.register(
+        Config,
+        (&admin, Address::generate(&e), Address::generate(&e)),
+    );
+    let c = ConfigClient::new(&e, &id);
+
+    let config_sym: soroban_sdk::Val = sp_common::events::CONTRACT_CONFIG.into_val(&e);
+    let proposed_sym: soroban_sdk::Val = sp_common::events::admin_proposed(&e).into_val(&e);
+    let admin_val: soroban_sdk::Val = (&admin).into_val(&e);
+    let first_val: soroban_sdk::Val = (&first).into_val(&e);
+    let second_val: soroban_sdk::Val = (&second).into_val(&e);
+
+    e.mock_auths(&[soroban_sdk::testutils::MockAuth {
+        address: &admin,
+        invoke: &soroban_sdk::testutils::MockAuthInvoke {
+            contract: &id,
+            fn_name: "propose_admin",
+            args: (&first,).into_val(&e),
+            sub_invokes: &[],
+        },
+    }]);
+    c.propose_admin(&first);
+    assert_eq!(c.proposed_admin(), Some(first.clone()));
+
+    let evs_after_first = e.events().all();
+    let first_event_emitted = evs_after_first.iter().any(|(_, topics, data)| {
+        topics.len() == 3
+            && topics.get(0) == Some(config_sym)
+            && topics.get(1) == Some(proposed_sym)
+            && topics.get(2) == Some(first_val)
+            && data == admin_val
+    });
+    assert!(first_event_emitted, "admin_proposed event missing for first");
+
+    e.mock_auths(&[soroban_sdk::testutils::MockAuth {
+        address: &admin,
+        invoke: &soroban_sdk::testutils::MockAuthInvoke {
+            contract: &id,
+            fn_name: "propose_admin",
+            args: (&second,).into_val(&e),
+            sub_invokes: &[],
+        },
+    }]);
+    c.propose_admin(&second);
+    assert_eq!(c.proposed_admin(), Some(second.clone()));
+
+    let evs_after_second = e.events().all();
+    let first_event_count = evs_after_second
+        .iter()
+        .filter(|(_, topics, data)| {
+            topics.len() == 3
+                && topics.get(0) == Some(config_sym)
+                && topics.get(1) == Some(proposed_sym)
+                && topics.get(2) == Some(first_val)
+                && data == admin_val
+        })
+        .count();
+    let second_event_count = evs_after_second
+        .iter()
+        .filter(|(_, topics, data)| {
+            topics.len() == 3
+                && topics.get(0) == Some(config_sym)
+                && topics.get(1) == Some(proposed_sym)
+                && topics.get(2) == Some(second_val)
+                && data == admin_val
+        })
+        .count();
+    assert_eq!(first_event_count, 1, "expected exactly one event for first");
+    assert_eq!(second_event_count, 1, "expected exactly one event for second");
+
+    e.mock_auths(&[soroban_sdk::testutils::MockAuth {
+        address: &first,
+        invoke: &soroban_sdk::testutils::MockAuthInvoke {
+            contract: &id,
+            fn_name: "accept_admin",
+            args: ().into_val(&e),
+            sub_invokes: &[],
+        },
+    }]);
+    assert!(c.try_accept_admin().is_err());
+    assert_eq!(c.admin(), admin);
+    assert_eq!(c.proposed_admin(), Some(second.clone()));
+
+    e.mock_auths(&[soroban_sdk::testutils::MockAuth {
+        address: &second,
+        invoke: &soroban_sdk::testutils::MockAuthInvoke {
+            contract: &id,
+            fn_name: "accept_admin",
+            args: ().into_val(&e),
+            sub_invokes: &[],
+        },
+    }]);
+    c.accept_admin();
+    assert_eq!(c.admin(), second);
+    assert_eq!(c.proposed_admin(), None);
+}
