@@ -809,3 +809,386 @@ fn propose_admin_overwrites_previous_proposal() {
     assert_eq!(c.admin(), second);
     assert_eq!(c.proposed_admin(), None);
 }
+
+
+#[test]
+fn pause_scopes_are_independent_and_unpause_restores_named_scope_only() {
+    let (_e, c, admin) = setup();
+    let create = symbol_short!("create");
+    let commit = symbol_short!("commit");
+    let accept = symbol_short!("accept");
+    let all = symbol_short!("all");
+
+    assert!(!c.is_paused(&create));
+    assert!(!c.is_paused(&commit));
+    assert!(!c.is_paused(&accept));
+    assert!(!c.is_paused(&all));
+
+    // Pause scope A ("create"): scope B ("commit") and "accept" stay active,
+    // and non-paused config entry points remain callable.
+    c.pause(&admin, &create);
+    assert!(c.is_paused(&create));
+    assert!(!c.is_paused(&commit));
+    assert!(!c.is_paused(&accept));
+    assert!(!c.is_paused(&all));
+
+    let mut p = c.get_params();
+    p.platform_fee_bp = 175;
+    c.set_params(&p);
+    assert_eq!(c.get_params().platform_fee_bp, 175);
+
+    // Pause scope B ("commit") alongside A ("create")
+    c.pause(&admin, &commit);
+    assert!(c.is_paused(&create));
+    assert!(c.is_paused(&commit));
+    assert!(!c.is_paused(&accept));
+
+    // Unpause A ("create") restores A only; B ("commit") remains paused
+    c.unpause(&create);
+    assert!(!c.is_paused(&create));
+    assert!(c.is_paused(&commit));
+    assert!(!c.is_paused(&accept));
+
+    // Unpause B ("commit") restores B
+    c.unpause(&commit);
+    assert!(!c.is_paused(&create));
+    assert!(!c.is_paused(&commit));
+    assert!(!c.is_paused(&accept));
+
+    // Pausing "all" pauses every scope, and unpausing "all" clears every scope
+    c.pause(&admin, &all);
+    assert!(c.is_paused(&all));
+    assert!(c.is_paused(&create));
+    assert!(c.is_paused(&commit));
+    assert!(c.is_paused(&accept));
+
+    c.unpause(&all);
+    assert!(!c.is_paused(&all));
+    assert!(!c.is_paused(&create));
+    assert!(!c.is_paused(&commit));
+    assert!(!c.is_paused(&accept));
+}
+
+#[test]
+fn guardian_can_pause_but_cannot_unpause_or_change_parameters() {
+    let e = Env::default();
+    let admin = Address::generate(&e);
+    let id = e.register(
+        Config,
+        (&admin, Address::generate(&e), Address::generate(&e)),
+    );
+    let c = ConfigClient::new(&e, &id);
+    let guardian = Address::generate(&e);
+
+    e.mock_auths(&[soroban_sdk::testutils::MockAuth {
+        address: &admin,
+        invoke: &soroban_sdk::testutils::MockAuthInvoke {
+            contract: &id,
+            fn_name: "set_guardian",
+            args: (&guardian,).into_val(&e),
+            sub_invokes: &[],
+        },
+    }]);
+    c.set_guardian(&guardian);
+
+    // Guardian pause succeeds
+    let commit = symbol_short!("commit");
+    e.mock_auths(&[soroban_sdk::testutils::MockAuth {
+        address: &guardian,
+        invoke: &soroban_sdk::testutils::MockAuthInvoke {
+            contract: &id,
+            fn_name: "pause",
+            args: (&guardian, &commit).into_val(&e),
+            sub_invokes: &[],
+        },
+    }]);
+    c.pause(&guardian, &commit);
+    assert!(c.is_paused(&commit));
+
+    // Guardian cannot unpause (requires admin auth)
+    e.mock_auths(&[]);
+    assert!(c.try_unpause(&commit).is_err());
+    assert!(c.is_paused(&commit));
+
+    // Guardian cannot call set_params (requires admin auth)
+    let mut p = c.get_params();
+    p.platform_fee_bp = 200;
+    e.mock_auths(&[]);
+    assert!(c.try_set_params(&p).is_err());
+    assert_eq!(c.get_params().platform_fee_bp, 150);
+
+    // Admin can unpause and set_params
+    e.mock_auths(&[soroban_sdk::testutils::MockAuth {
+        address: &admin,
+        invoke: &soroban_sdk::testutils::MockAuthInvoke {
+            contract: &id,
+            fn_name: "unpause",
+            args: (&commit,).into_val(&e),
+            sub_invokes: &[],
+        },
+    }]);
+    c.unpause(&commit);
+    assert!(!c.is_paused(&commit));
+
+    e.mock_auths(&[soroban_sdk::testutils::MockAuth {
+        address: &admin,
+        invoke: &soroban_sdk::testutils::MockAuthInvoke {
+            contract: &id,
+            fn_name: "set_params",
+            args: (&p,).into_val(&e),
+            sub_invokes: &[],
+        },
+    }]);
+    c.set_params(&p);
+    assert_eq!(c.get_params().platform_fee_bp, 200);
+}
+
+#[test]
+fn snapshot_is_consistent_across_multiple_config_updates() {
+    let (e, c, admin) = setup();
+    let create = symbol_short!("create");
+    let commit = symbol_short!("commit");
+    let accept = symbol_short!("accept");
+    let all = symbol_short!("all");
+
+    let initial = c.snapshot();
+    assert_eq!(initial.params, c.get_params());
+    assert_eq!(initial.version, c.version());
+    assert!(!initial.paused_all && !initial.paused_create && !initial.paused_commit && !initial.paused_accept);
+
+    // 1. Update params
+    let mut p1 = c.get_params();
+    p1.platform_fee_bp = 220;
+    p1.max_organizer_fee_bp = 120;
+    p1.advance_enabled = true;
+    c.set_params(&p1);
+
+    // 2. Add and update categories
+    let rice = symbol_short!("rice");
+    let wheat = symbol_short!("wheat");
+    let maize = symbol_short!("maize");
+    c.set_category(&rice, &true);
+    c.set_category(&wheat, &true);
+    c.set_category(&rice, &false);
+    c.set_category(&maize, &true);
+
+    // 3. Add and update attestors
+    let a1 = Address::generate(&e);
+    let a2 = Address::generate(&e);
+    let a3 = Address::generate(&e);
+    c.set_attestor(&a1, &true);
+    c.set_attestor(&a2, &true);
+    c.set_attestor(&a3, &true);
+    c.set_attestor(&a2, &false);
+
+    // 4. Pause/unpause transitions
+    c.pause(&admin, &create);
+    c.pause(&admin, &accept);
+    c.unpause(&create);
+
+    // 5. Second params update to ensure no stale snapshot values
+    let mut p2 = c.get_params();
+    p2.platform_fee_bp = 310;
+    p2.max_members_per_pool = 150;
+    c.set_params(&p2);
+
+    let snap = c.snapshot();
+    let live_params = c.get_params();
+    assert_eq!(snap.params, live_params);
+    assert_eq!(snap.params.platform_fee_bp, 310);
+    assert_eq!(snap.params.max_organizer_fee_bp, 120);
+    assert_eq!(snap.params.max_members_per_pool, 150);
+    assert!(snap.params.advance_enabled);
+    assert_ne!(snap.params, initial.params);
+    assert_eq!(snap.version, c.version());
+    assert!(snap.version > initial.version);
+
+    assert_eq!(snap.paused_all, c.is_paused(&all));
+    assert_eq!(snap.paused_create, c.is_paused(&create));
+    assert_eq!(snap.paused_commit, c.is_paused(&commit));
+    assert_eq!(snap.paused_accept, c.is_paused(&accept));
+    assert!(!snap.paused_all);
+    assert!(!snap.paused_create);
+    assert!(!snap.paused_commit);
+    assert!(snap.paused_accept);
+
+    assert_eq!(c.categories(), vec![&e, wheat, maize]);
+    assert!(!c.is_category_allowed(&rice));
+    assert!(c.is_category_allowed(&wheat));
+    assert!(c.is_category_allowed(&maize));
+
+    assert_eq!(c.attestors(), vec![&e, a1.clone(), a3.clone()]);
+    assert!(c.is_attestor(&a1));
+    assert!(!c.is_attestor(&a2));
+    assert!(c.is_attestor(&a3));
+}
+
+#[test]
+fn upgrade_is_admin_only_and_preserves_stored_configuration() {
+    let e = Env::default();
+    let admin = Address::generate(&e);
+    let usdc = Address::generate(&e);
+    let treasury = Address::generate(&e);
+    let id = e.register(Config, (&admin, &usdc, &treasury));
+    let c = ConfigClient::new(&e, &id);
+
+    let guardian = Address::generate(&e);
+    let attestor = Address::generate(&e);
+    let arbiter = Address::generate(&e);
+    let registry_addr = Address::generate(&e);
+    let registry_key = symbol_short!("registry");
+    let rice = symbol_short!("rice");
+    let wheat = symbol_short!("wheat");
+    let commit = symbol_short!("commit");
+
+    // Seed stored configuration across params, categories, roles, addresses, and pause scopes
+    e.mock_auths(&[soroban_sdk::testutils::MockAuth {
+        address: &admin,
+        invoke: &soroban_sdk::testutils::MockAuthInvoke {
+            contract: &id,
+            fn_name: "set_guardian",
+            args: (&guardian,).into_val(&e),
+            sub_invokes: &[],
+        },
+    }]);
+    c.set_guardian(&guardian);
+
+    let mut custom_params = c.get_params();
+    custom_params.platform_fee_bp = 240;
+    custom_params.max_organizer_fee_bp = 130;
+    custom_params.advance_enabled = true;
+    e.mock_auths(&[soroban_sdk::testutils::MockAuth {
+        address: &admin,
+        invoke: &soroban_sdk::testutils::MockAuthInvoke {
+            contract: &id,
+            fn_name: "set_params",
+            args: (&custom_params,).into_val(&e),
+            sub_invokes: &[],
+        },
+    }]);
+    c.set_params(&custom_params);
+
+    e.mock_auths(&[soroban_sdk::testutils::MockAuth {
+        address: &admin,
+        invoke: &soroban_sdk::testutils::MockAuthInvoke {
+            contract: &id,
+            fn_name: "set_category",
+            args: (&rice, &true).into_val(&e),
+            sub_invokes: &[],
+        },
+    }]);
+    c.set_category(&rice, &true);
+
+    e.mock_auths(&[soroban_sdk::testutils::MockAuth {
+        address: &admin,
+        invoke: &soroban_sdk::testutils::MockAuthInvoke {
+            contract: &id,
+            fn_name: "set_category",
+            args: (&wheat, &true).into_val(&e),
+            sub_invokes: &[],
+        },
+    }]);
+    c.set_category(&wheat, &true);
+
+    e.mock_auths(&[soroban_sdk::testutils::MockAuth {
+        address: &admin,
+        invoke: &soroban_sdk::testutils::MockAuthInvoke {
+            contract: &id,
+            fn_name: "set_attestor",
+            args: (&attestor, &true).into_val(&e),
+            sub_invokes: &[],
+        },
+    }]);
+    c.set_attestor(&attestor, &true);
+
+    e.mock_auths(&[soroban_sdk::testutils::MockAuth {
+        address: &admin,
+        invoke: &soroban_sdk::testutils::MockAuthInvoke {
+            contract: &id,
+            fn_name: "set_arbiter",
+            args: (&arbiter, &true).into_val(&e),
+            sub_invokes: &[],
+        },
+    }]);
+    c.set_arbiter(&arbiter, &true);
+
+    e.mock_auths(&[soroban_sdk::testutils::MockAuth {
+        address: &admin,
+        invoke: &soroban_sdk::testutils::MockAuthInvoke {
+            contract: &id,
+            fn_name: "set_address",
+            args: (&registry_key, &registry_addr).into_val(&e),
+            sub_invokes: &[],
+        },
+    }]);
+    c.set_address(&registry_key, &registry_addr);
+
+    e.mock_auths(&[soroban_sdk::testutils::MockAuth {
+        address: &admin,
+        invoke: &soroban_sdk::testutils::MockAuthInvoke {
+            contract: &id,
+            fn_name: "pause",
+            args: (&admin, &commit).into_val(&e),
+            sub_invokes: &[],
+        },
+    }]);
+    c.pause(&admin, &commit);
+
+    let pre_version = c.version();
+    let pre_params = c.get_params();
+    let pre_categories = c.categories();
+    let pre_attestors = c.attestors();
+    let pre_arbiters = c.arbiters();
+
+    // Non-admin upgrade fails (guardian / unauthenticated caller rejected)
+    let dummy_hash = BytesN::from_array(&e, &[7u8; 32]);
+    e.mock_auths(&[]);
+    assert!(c.try_upgrade(&dummy_hash).is_err());
+
+    // Upload minimal valid Soroban test wasm (header + contractenvmetav0 + contractspecv0)
+    let test_wasm: &[u8] = &[
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // wasm v1 header
+        0x00, 0x1e, 0x11, // custom section len=30, name len=17
+        b'c', b'o', b'n', b't', b'r', b'a', b'c', b't', b'e', b'n', b'v', b'm', b'e',
+        b't', b'a', b'v', b'0',
+        0x00, 0x00, 0x00, 0x00, // SC_ENV_META_KIND_INTERFACE_VERSION = 0
+        0x00, 0x00, 0x00, 0x18, // protocol = 24
+        0x00, 0x00, 0x00, 0x00, // pre_release = 0
+        0x00, 0x0f, 0x0e, // custom section len=15, name len=14
+        b'c', b'o', b'n', b't', b'r', b'a', b'c', b't', b's', b'p', b'e', b'c', b'v',
+        b'0',
+    ];
+    let wasm_hash = e
+        .deployer()
+        .upload_contract_wasm(&soroban_sdk::Bytes::from_slice(&e, test_wasm));
+
+    // Admin upgrade succeeds
+    e.mock_auths(&[soroban_sdk::testutils::MockAuth {
+        address: &admin,
+        invoke: &soroban_sdk::testutils::MockAuthInvoke {
+            contract: &id,
+            fn_name: "upgrade",
+            args: (&wasm_hash,).into_val(&e),
+            sub_invokes: &[],
+        },
+    }]);
+    c.upgrade(&wasm_hash);
+
+    // Stored configuration, categories, roles, and pause scopes survive upgrade unchanged
+    assert_eq!(c.admin(), admin);
+    assert_eq!(c.usdc(), usdc);
+    assert_eq!(c.treasury(), treasury);
+    assert_eq!(c.version(), pre_version);
+    assert_eq!(c.get_params(), pre_params);
+    assert_eq!(c.get_params().platform_fee_bp, 240);
+    assert!(c.get_params().advance_enabled);
+    assert_eq!(c.categories(), pre_categories);
+    assert!(c.is_category_allowed(&rice));
+    assert!(c.is_category_allowed(&wheat));
+    assert_eq!(c.attestors(), pre_attestors);
+    assert!(c.is_attestor(&attestor));
+    assert_eq!(c.arbiters(), pre_arbiters);
+    assert!(c.is_arbiter(&arbiter));
+    assert_eq!(c.get_address(&registry_key), registry_addr);
+    assert!(c.is_paused(&commit));
+}
