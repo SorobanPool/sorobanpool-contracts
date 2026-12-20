@@ -7,7 +7,7 @@ use group_buy::{GroupBuy, GroupBuyClient};
 use registry::{Registry, RegistryClient};
 use reputation::{Reputation, ReputationClient};
 use soroban_sdk::testutils::{Address as _, Ledger};
-use soroban_sdk::{symbol_short, token, vec, Address, BytesN, Env, Symbol};
+use soroban_sdk::{symbol_short, token, vec, xdr, Address, BytesN, Env, Symbol, TryFromVal};
 use sp_common::keys;
 use sp_common::types::{PoolTerms, Role, Tier};
 use supplier_bond::{SupplierBond, SupplierBondClient};
@@ -194,4 +194,44 @@ impl Ctx {
         self.gb
             .confirm_delivery(&self.organizer, &pool, &received, &h(&self.env, 5));
     }
+}
+
+/// Names (the second topic) of the events recorded by `env`, in emission order.
+///
+/// Every SorobanPool event has the topics `(contract, event, key)`, so the second topic
+/// is the event name. Events without a symbol in that position are skipped.
+pub fn event_names(env: &Env) -> std::vec::Vec<Symbol> {
+    use soroban_sdk::testutils::Events as _;
+    let mut names = std::vec::Vec::new();
+    for event in env.events().all().events() {
+        let xdr::ContractEventBody::V0(ref body) = event.body;
+        if let Some(topic) = body.topics.get(1) {
+            if let Ok(name) = Symbol::try_from_val(env, topic) {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
+/// How many recorded events carry the given name.
+pub fn count_events(env: &Env, name: &Symbol) -> usize {
+    event_names(env).iter().filter(|n| *n == name).count()
+}
+
+/// Panics unless at least one recorded event carries `name`.
+#[track_caller]
+pub fn assert_event_emitted(env: &Env, name: &Symbol) {
+    assert!(
+        count_events(env, name) > 0,
+        "expected an event named {name:?}, recorded: {:?}",
+        event_names(env)
+    );
+}
+
+/// Panics if any recorded event carries `name`.
+#[track_caller]
+pub fn assert_event_not_emitted(env: &Env, name: &Symbol) {
+    let seen = count_events(env, name);
+    assert!(seen == 0, "unexpected {seen} event(s) named {name:?}");
 }

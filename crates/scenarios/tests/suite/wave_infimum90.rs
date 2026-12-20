@@ -179,3 +179,39 @@ fn a_dispute_freeze_withholds_supplier_pay_but_not_other_members_refunds() {
         Some(group_buy::Error::NotFinal as u32)
     );
 }
+
+use sp_common::events;
+
+#[test]
+fn the_helper_sees_the_event_a_call_just_emitted() {
+    let c = setup();
+    let pool = c.pool(0);
+    c.fill_standard(pool);
+
+    c.gb.accept(&c.supplier, &pool, &0);
+    assert_event_emitted(&c.env, &events::ACCEPTED);
+    assert!(event_names(&c.env).contains(&events::ACCEPTED));
+    assert!(count_events(&c.env, &events::ACCEPTED) >= 1);
+
+    c.gb.dispatch(&c.supplier, &pool, &None);
+    assert_event_emitted(&c.env, &events::DISPATCH);
+}
+
+#[test]
+fn the_helper_reports_events_that_were_never_emitted() {
+    let c = setup();
+    let pool = c.pool(0);
+    c.fill_standard(pool);
+    c.deliver(pool, 420);
+
+    // A clean delivery never slashes the supplier's bond.
+    assert_event_not_emitted(&c.env, &events::SLASHED);
+    assert_eq!(count_events(&c.env, &events::SLASHED), 0);
+}
+
+#[test]
+#[should_panic(expected = "expected an event named")]
+fn assert_event_emitted_panics_when_the_event_is_missing() {
+    let c = setup();
+    assert_event_emitted(&c.env, &events::SLASHED);
+}
