@@ -138,3 +138,44 @@ fn organizer_at_the_fee_cap_and_the_member_cap_is_paid_and_refunded_exactly() {
     c.gb.sweep_dust(&pool);
     assert_eq!(c.bal(&c.gb.address), 0);
 }
+
+#[test]
+fn a_dispute_freeze_withholds_supplier_pay_but_not_other_members_refunds() {
+    let c = setup();
+    let pool = c.pool(0);
+    let members = c.fill_standard(pool);
+    c.deliver(pool, 420);
+    let price = c.gb.pool(&pool).final_price;
+    c.dis.open(
+        &members[0],
+        &pool,
+        &sp_common::types::DisputeReason::Damaged,
+        &10,
+        &h(&c.env, 3),
+    );
+    assert_eq!(c.gb.pool(&pool).frozen_amount, 10 * price);
+
+    // Settlement still runs, but the frozen slice is withheld from the supplier.
+    c.advance(48 * 3600);
+    let supplier_before = c.bal(&c.supplier);
+    c.gb.settle(&pool);
+    let gross = 420 * price;
+    assert!(c.bal(&c.supplier) - supplier_before < gross);
+    assert_eq!(c.gb.pool(&pool).frozen_amount, 10 * price);
+
+    // A member who did not dispute can claim their refund while the dispute is open.
+    let due = c.gb.refundable_of(&pool, &members[1]);
+    assert!(due > 0);
+    let before = c.bal(&members[1]);
+    assert_eq!(c.gb.claim_refund(&members[1], &pool), due);
+    assert_eq!(c.bal(&members[1]) - before, due);
+
+    // The frozen amount stays covered by escrow and cannot be swept away.
+    let (expected, actual) = c.gb.escrow_invariant(&pool);
+    assert!(actual >= expected);
+    assert!(actual >= 10 * price);
+    assert_eq!(
+        code!(c.gb.try_sweep_dust(&pool)),
+        Some(group_buy::Error::NotFinal as u32)
+    );
+}
