@@ -120,3 +120,42 @@ fn non_members_and_withdrawn_members_cannot_confirm_delivery() {
     c.gb.member_confirm_delivery(&a, &pool);
     assert_eq!(c.gb.pool(&pool).confirm_units, 100);
 }
+
+#[test]
+fn settle_is_rejected_on_a_failed_pool_after_every_refund_was_paid() {
+    let c = setup();
+    let pool = c.pool(0);
+    let members = c.fill_standard(pool);
+    c.gb.reject(&c.supplier, &pool, &None);
+    c.gb.push_refunds(&pool, &50);
+    c.gb.sweep_dust(&pool);
+
+    assert_eq!(c.gb.pool(&pool).state, PoolState::Failed);
+    assert_eq!(c.bal(&c.gb.address), 0);
+    for m in &members {
+        assert_eq!(c.gb.refundable_of(&pool, m), 0);
+    }
+    assert_eq!(
+        code!(c.gb.try_settle(&pool)),
+        Some(group_buy::Error::WrongState as u32)
+    );
+    // Nothing moved.
+    assert_eq!(c.bal(&c.gb.address), 0);
+    assert_eq!(c.gb.pool(&pool).state, PoolState::Failed);
+}
+
+#[test]
+fn settle_is_rejected_on_an_expired_pool_that_refunded_everyone() {
+    let c = setup();
+    let pool = c.pool(0);
+    c.gb.commit(&c.trader(), &pool, &50); // below the MOQ of 100
+    c.advance(3 * DAY);
+    c.gb.close(&pool);
+    c.gb.push_refunds(&pool, &50);
+
+    assert_eq!(c.gb.pool(&pool).state, PoolState::Expired);
+    assert_eq!(
+        code!(c.gb.try_settle(&pool)),
+        Some(group_buy::Error::WrongState as u32)
+    );
+}
