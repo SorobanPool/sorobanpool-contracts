@@ -95,3 +95,26 @@ fn only_the_pools_supplier_can_dispatch() {
         Some(group_buy::Error::NotSupplier as u32)
     );
 }
+
+#[test]
+fn confirm_delivery_by_a_non_organizer_is_rejected() {
+    let c = setup();
+    let pool = c.pool(0);
+    let members = c.fill_standard(pool);
+    c.gb.accept(&c.supplier, &pool, &0);
+    c.gb.dispatch(&c.supplier, &pool, &None);
+
+    for caller in [&c.supplier, &c.admin, &members[0]] {
+        assert_eq!(
+            code!(c
+                .gb
+                .try_confirm_delivery(caller, &pool, &420, &h(&c.env, 5))),
+            Some(group_buy::Error::NotOrganizer as u32)
+        );
+    }
+    assert_eq!(c.gb.pool(&pool).state, PoolState::Dispatched);
+
+    // The organizer's confirmation goes through.
+    c.gb.confirm_delivery(&c.organizer, &pool, &420, &h(&c.env, 5));
+    assert_eq!(c.gb.pool(&pool).state, PoolState::Delivered);
+}
