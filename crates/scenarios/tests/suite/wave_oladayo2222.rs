@@ -101,3 +101,48 @@ fn increase_with_zero_extra_units_is_rejected_for_a_committed_member() {
     );
     assert_eq!(c.gb.commitment(&pool, &member).unwrap().units, 10);
 }
+
+#[test]
+fn push_refunds_pays_unclaimed_members_and_skips_claimed_ones() {
+    let c = setup();
+    let pool = c.pool(0);
+    let members = c.fill_standard(pool);
+    c.gb.reject(&c.supplier, &pool, &None);
+
+    // Members 0 and 2 claim for themselves before the keeper runs.
+    c.gb.claim_refund(&members[0], &pool);
+    c.gb.claim_refund(&members[2], &pool);
+    let claimed_balances = [c.bal(&members[0]), c.bal(&members[2])];
+    let unclaimed_before = [c.bal(&members[1]), c.bal(&members[3])];
+    let due_1 = c.gb.refundable_of(&pool, &members[1]);
+    let due_3 = c.gb.refundable_of(&pool, &members[3]);
+
+    // One page covers all four members: two claimed, two not.
+    assert_eq!(c.gb.push_refunds(&pool, &4), 4);
+
+    assert_eq!(c.bal(&members[0]), claimed_balances[0]);
+    assert_eq!(c.bal(&members[2]), claimed_balances[1]);
+    assert_eq!(c.bal(&members[1]), unclaimed_before[0] + due_1);
+    assert_eq!(c.bal(&members[3]), unclaimed_before[1] + due_3);
+    assert_eq!(c.gb.refunds_pending(&pool), (0, 0));
+    assert_eq!(c.bal(&c.gb.address), 0);
+}
+
+#[test]
+fn a_page_that_ends_inside_the_claimed_members_leaves_the_rest_for_the_next_page() {
+    let c = setup();
+    let pool = c.pool(0);
+    let members = c.fill_standard(pool);
+    c.gb.reject(&c.supplier, &pool, &None);
+    c.gb.claim_refund(&members[0], &pool);
+
+    // First page: member 0 (claimed) and member 1 (unclaimed).
+    assert_eq!(c.gb.push_refunds(&pool, &2), 2);
+    assert_eq!(c.gb.refundable_of(&pool, &members[1]), 0);
+    assert!(c.gb.refundable_of(&pool, &members[2]) > 0);
+
+    // Second page finishes the rest and the cursor never revisits anyone.
+    assert_eq!(c.gb.push_refunds(&pool, &10), 2);
+    assert_eq!(c.gb.push_refunds(&pool, &10), 0);
+    assert_eq!(c.bal(&c.gb.address), 0);
+}
