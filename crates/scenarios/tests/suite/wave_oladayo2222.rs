@@ -42,3 +42,32 @@ fn quote_commit_matches_what_increase_charges() {
     let quote = c.gb.quote_commit(&pool, &40);
     assert_eq!(c.gb.increase(&member, &pool, &40), quote);
 }
+
+#[test]
+fn current_tier_changes_exactly_at_each_threshold() {
+    let c = setup();
+    let pool = c.pool(0);
+    let tier = |expected_index: u32, expected_price: i128, total: u32| {
+        assert_eq!(c.gb.pool(&pool).total_units, total);
+        assert_eq!(
+            c.gb.current_tier(&pool),
+            (expected_index, expected_price),
+            "tier at {total} units"
+        );
+    };
+
+    tier(0, USDC, 0);
+    // (units to add, expected total, tier index, unit price): thresholds are 100, 200 and 400.
+    let steps: [(u32, u32, u32, i128); 6] = [
+        (99, 99, 0, USDC),
+        (1, 100, 0, USDC),
+        (99, 199, 0, USDC),
+        (1, 200, 1, USDC * 9 / 10),
+        (199, 399, 1, USDC * 9 / 10),
+        (1, 400, 2, USDC * 8 / 10),
+    ];
+    for (add, total, index, price) in steps {
+        c.gb.commit(&c.trader(), &pool, &add);
+        tier(index, price, total);
+    }
+}
