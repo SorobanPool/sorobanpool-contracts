@@ -34,3 +34,5 @@ mod wave_infimum90;
 mod properties;
 #[path = "suite/wave_zaytherr.rs"]
 mod wave_zaytherr;
+#[path = "suite/wave_devlukmanadekunle_tech.rs"]
+mod wave_devlukmanadekunle_tech;
