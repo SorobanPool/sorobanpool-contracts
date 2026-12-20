@@ -87,3 +87,36 @@ fn a_member_cannot_confirm_delivery_twice() {
     assert_eq!(after.confirm_units, 60);
     assert_eq!(after.state, PoolState::Dispatched);
 }
+
+#[test]
+fn non_members_and_withdrawn_members_cannot_confirm_delivery() {
+    let c = setup();
+    let pool = c.pool(0);
+    let a = c.trader();
+    let b = c.trader();
+    let withdrawn = c.trader();
+    c.gb.commit(&a, &pool, &100);
+    c.gb.commit(&b, &pool, &100);
+    c.gb.commit(&withdrawn, &pool, &10);
+    // Leaving does not lower the price tier, so the withdrawal is allowed.
+    c.gb.withdraw_commitment(&withdrawn, &pool);
+
+    c.advance(3 * DAY);
+    c.gb.close(&pool);
+    c.gb.accept(&c.supplier, &pool, &0);
+    c.gb.dispatch(&c.supplier, &pool, &None);
+    c.set_time(c.gb.confirm_deadline(&pool) + 1);
+
+    let stranger = c.trader();
+    for caller in [&stranger, &withdrawn] {
+        assert_eq!(
+            code!(c.gb.try_member_confirm_delivery(caller, &pool)),
+            Some(group_buy::Error::NotCommitted as u32)
+        );
+    }
+    assert_eq!(c.gb.pool(&pool).confirm_units, 0);
+
+    // A real member still can.
+    c.gb.member_confirm_delivery(&a, &pool);
+    assert_eq!(c.gb.pool(&pool).confirm_units, 100);
+}
