@@ -157,3 +157,74 @@ fn a_full_pool_with_a_shortfall_allocates_settles_and_refunds_within_budget() {
     c.gb.sweep_dust(&pool);
     assert_eq!(c.bal(&c.gb.address), 0);
 }
+
+use sp_common::types::{DisputeReason, Outcome, Role};
+
+/// The supplier's and the opener's dispute record after one 10-unit dispute resolved with `outcome`.
+fn dispute_record(outcome: Outcome) -> (u32, u32, u32) {
+    let c = setup();
+    let pool = c.pool(0);
+    let members = c.fill_standard(pool);
+    c.deliver(pool, 420);
+    let id = c.dis.open(
+        &members[0],
+        &pool,
+        &DisputeReason::Damaged,
+        &10,
+        &h(&c.env, 3),
+    );
+    c.dis.resolve(&c.arbiter, &id, &outcome, &h(&c.env, 4));
+    let supplier = c.rep.stats(&c.supplier, &Role::Supplier);
+    let opener = c.rep.stats(&members[0], &Role::Trader);
+    (
+        supplier.disputes_lost,
+        opener.disputes_won,
+        opener.disputes_lost,
+    )
+}
+
+#[test]
+fn the_supplier_loses_the_dispute_when_the_group_takes_at_least_half_the_claim() {
+    // (supplier lost, opener won, opener lost)
+    assert_eq!(dispute_record(Outcome::RefundPool), (1, 1, 0));
+    assert_eq!(dispute_record(Outcome::RefundMember(10)), (1, 1, 0));
+    // Exactly half of the claim is still a loss for the supplier.
+    assert_eq!(dispute_record(Outcome::RefundMember(5)), (1, 1, 0));
+}
+
+#[test]
+fn a_small_award_or_a_release_to_the_supplier_is_not_a_loss() {
+    // Less than half of the claim goes to the member.
+    assert_eq!(dispute_record(Outcome::RefundMember(4)).0, 0);
+    assert_eq!(dispute_record(Outcome::Split(8_000)).0, 0);
+    // A full release to the supplier is a loss for the opener instead.
+    assert_eq!(dispute_record(Outcome::ReleaseToSupplier), (0, 0, 1));
+}
+
+#[test]
+fn a_dispute_loss_reduces_what_the_supplier_is_paid() {
+    let c = setup();
+    let pool = c.pool(0);
+    let members = c.fill_standard(pool);
+    c.deliver(pool, 420);
+    let price = c.gb.pool(&pool).final_price;
+    let id = c.dis.open(
+        &members[0],
+        &pool,
+        &DisputeReason::Damaged,
+        &10,
+        &h(&c.env, 3),
+    );
+    c.dis
+        .resolve(&c.arbiter, &id, &Outcome::RefundPool, &h(&c.env, 4));
+
+    c.advance(48 * 3600);
+    let before = c.bal(&c.supplier);
+    c.gb.settle(&pool);
+    let paid = c.bal(&c.supplier) - before;
+
+    // The 10 disputed units were diverted to the members, so they are not in the payout.
+    let platform_fee_bp = c.gb.pool(&pool).platform_fee_bp as i128;
+    let undisputed = (420 - 10) * price;
+    assert_eq!(paid, undisputed - undisputed * platform_fee_bp / 10_000);
+}
