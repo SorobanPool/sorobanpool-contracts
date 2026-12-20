@@ -51,3 +51,24 @@ fn confirm_pickup_is_rejected_in_every_state_before_delivery() {
     c.gb.confirm_pickup(&members[0], &pool);
     assert_eq!(c.gb.pool(&pool).picked_units, 60);
 }
+
+#[test]
+fn settle_waits_for_the_dispute_window_to_close() {
+    let c = setup();
+    let pool = c.pool(0);
+    c.fill_standard(pool);
+    c.deliver(pool, 420);
+    let too_early = Some(group_buy::Error::SettleTooEarly as u32);
+
+    assert_eq!(code!(c.gb.try_settle(&pool)), too_early);
+
+    let deadline = c.gb.dispute_deadline(&pool);
+    c.set_time(deadline - 1);
+    assert_eq!(code!(c.gb.try_settle(&pool)), too_early);
+    assert_eq!(c.gb.pool(&pool).state, PoolState::Delivered);
+
+    // At the deadline the window is over and anyone can settle.
+    c.set_time(deadline);
+    c.gb.settle(&pool);
+    assert_eq!(c.gb.pool(&pool).state, PoolState::Settled);
+}
