@@ -36,3 +36,30 @@ fn close_early_by_a_stranger_is_rejected_and_leaves_the_pool_open() {
     c.gb.close_early(&c.organizer, &pool);
     assert_eq!(c.gb.pool(&pool).state, PoolState::Filled);
 }
+
+#[test]
+fn close_early_is_rejected_for_every_non_organizer_role() {
+    let c = setup();
+    let pool = pool_at_moq(&c);
+    let member = c.gb.members(&pool, &0, &1).get(0).unwrap();
+
+    for caller in [&c.supplier, &c.admin, &member] {
+        assert_eq!(
+            code!(c.gb.try_close_early(caller, &pool)),
+            Some(group_buy::Error::NotOrganizer as u32)
+        );
+    }
+    assert_eq!(c.gb.pool(&pool).state, PoolState::Open);
+}
+
+#[test]
+fn the_organizer_check_comes_before_the_moq_check() {
+    // An empty pool is below MOQ, but a stranger still gets NotOrganizer, not BelowMoq.
+    let c = setup();
+    let pool = c.pool(0);
+    let stranger = c.trader();
+    assert_eq!(
+        code!(c.gb.try_close_early(&stranger, &pool)),
+        Some(group_buy::Error::NotOrganizer as u32)
+    );
+}
