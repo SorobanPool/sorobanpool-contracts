@@ -52,3 +52,46 @@ fn reject_by_anyone_but_the_pools_supplier_is_refused() {
     c.gb.reject(&c.supplier, &pool, &None);
     assert_eq!(c.gb.pool(&pool).state, PoolState::Failed);
 }
+
+#[test]
+fn dispatch_before_acceptance_is_rejected() {
+    let c = setup();
+    let pool = c.pool(0);
+    c.fill_standard(pool);
+    assert_eq!(
+        code!(c.gb.try_dispatch(&c.supplier, &pool, &None)),
+        Some(group_buy::Error::WrongState as u32)
+    );
+    assert_eq!(c.gb.pool(&pool).state, PoolState::Filled);
+}
+
+#[test]
+fn dispatch_twice_is_rejected_and_keeps_the_first_dispatch_time() {
+    let c = setup();
+    let pool = c.pool(0);
+    c.fill_standard(pool);
+    c.gb.accept(&c.supplier, &pool, &0);
+    c.gb.dispatch(&c.supplier, &pool, &None);
+    let first = c.gb.pool(&pool).dispatched_at;
+
+    c.advance(3600);
+    assert_eq!(
+        code!(c.gb.try_dispatch(&c.supplier, &pool, &None)),
+        Some(group_buy::Error::WrongState as u32)
+    );
+    let after = c.gb.pool(&pool);
+    assert_eq!(after.state, PoolState::Dispatched);
+    assert_eq!(after.dispatched_at, first);
+}
+
+#[test]
+fn only_the_pools_supplier_can_dispatch() {
+    let c = setup();
+    let pool = c.pool(0);
+    c.fill_standard(pool);
+    c.gb.accept(&c.supplier, &pool, &0);
+    assert_eq!(
+        code!(c.gb.try_dispatch(&c.organizer, &pool, &None)),
+        Some(group_buy::Error::NotSupplier as u32)
+    );
+}
