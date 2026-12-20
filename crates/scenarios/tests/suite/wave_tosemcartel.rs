@@ -110,3 +110,60 @@ fn claim_refund_waits_for_shortfall_allocation_and_settlement() {
     c.gb.settle(&pool);
     assert!(c.gb.claim_refund(&members[0], &pool) > 0);
 }
+
+#[test]
+fn sweep_dust_is_rejected_before_the_pool_is_final() {
+    let c = setup();
+    let pool = c.pool(0);
+    c.fill_standard(pool);
+    c.deliver(pool, 420);
+    assert_eq!(
+        code!(c.gb.try_sweep_dust(&pool)),
+        Some(group_buy::Error::NotFinal as u32)
+    );
+}
+
+#[test]
+fn sweep_dust_never_takes_refunds_that_are_still_owed() {
+    let c = setup();
+    let pool = c.pool(0);
+    let members = c.fill_standard(pool);
+    c.gb.reject(&c.supplier, &pool, &None);
+    let treasury_before = c.bal(&c.treasury);
+
+    // Nobody has been refunded yet: all of the escrow is still owed.
+    assert_eq!(c.gb.sweep_dust(&pool), 0);
+    assert_eq!(c.bal(&c.treasury), treasury_before);
+    let (expected, actual) = c.gb.escrow_invariant(&pool);
+    assert!(actual >= expected);
+
+    // Every member can still claim in full afterwards.
+    for m in &members {
+        assert!(c.gb.claim_refund(m, &pool) > 0);
+    }
+    assert_eq!(c.bal(&c.gb.address), 0);
+}
+
+#[test]
+fn sweep_dust_is_rejected_while_funds_are_frozen_by_a_dispute() {
+    let c = setup();
+    let pool = c.pool(0);
+    let members = c.fill_standard(pool);
+    c.deliver(pool, 420);
+    c.dis.open(
+        &members[0],
+        &pool,
+        &sp_common::types::DisputeReason::Damaged,
+        &10,
+        &h(&c.env, 3),
+    );
+    c.advance(48 * 3600);
+    c.gb.settle(&pool);
+    c.gb.push_refunds(&pool, &50);
+
+    assert!(c.gb.pool(&pool).frozen_amount > 0);
+    assert_eq!(
+        code!(c.gb.try_sweep_dust(&pool)),
+        Some(group_buy::Error::NotFinal as u32)
+    );
+}
