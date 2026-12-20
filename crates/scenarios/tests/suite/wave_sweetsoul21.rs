@@ -30,3 +30,25 @@ fn accept_is_rejected_once_the_acceptance_window_has_passed() {
     c.gb.fail_accept(&pool);
     assert_eq!(c.gb.pool(&pool).state, PoolState::Failed);
 }
+
+#[test]
+fn reject_by_anyone_but_the_pools_supplier_is_refused() {
+    let c = setup();
+    let pool = c.pool(0);
+    c.fill_standard(pool);
+
+    // Another verified supplier, the organizer and a trader all fail the same way.
+    let other_supplier = Address::generate(&c.env);
+    c.verify(&other_supplier, Role::Supplier);
+    for caller in [&other_supplier, &c.organizer, &c.admin] {
+        assert_eq!(
+            code!(c.gb.try_reject(caller, &pool, &None)),
+            Some(group_buy::Error::NotSupplier as u32)
+        );
+    }
+    assert_eq!(c.gb.pool(&pool).state, PoolState::Filled);
+
+    // The pool's own supplier can still reject.
+    c.gb.reject(&c.supplier, &pool, &None);
+    assert_eq!(c.gb.pool(&pool).state, PoolState::Failed);
+}
