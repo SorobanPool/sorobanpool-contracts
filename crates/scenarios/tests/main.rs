@@ -28,5 +28,7 @@ mod happy_path;
 mod wave_oladayo2222;
 #[path = "suite/hardening.rs"]
 mod hardening;
+#[path = "suite/wave_infimum90.rs"]
+mod wave_infimum90;
 #[path = "suite/properties.rs"]
 mod properties;
