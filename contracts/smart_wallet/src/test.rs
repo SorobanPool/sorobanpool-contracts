@@ -562,3 +562,65 @@ fn correct_origin_and_rp_id_hash_are_accepted() {
     let sig = pk.assert(&env, &payload.to_array(), UP_UV, "webauthn.get");
     assert_eq!(check(&env, &wallet, &payload, sig), Ok(()));
 }
+
+// --- Issue #342: remove_signer rejects unknown credential ids with a typed error ---
+
+/// Removing a credential id that was never registered returns `UnknownSigner`.
+/// The signer_count must remain unchanged.
+#[test]
+fn remove_signer_unknown_id_returns_typed_error() {
+    let (env, wallet, _pk) = setup();
+    let c = SmartWalletClient::new(&env, &wallet);
+    env.mock_all_auths();
+    let count_before = c.signer_count();
+    let unknown_id = Bytes::from_array(&env, &[0xABu8; 20]);
+    assert_eq!(
+        c.try_remove_signer(&unknown_id),
+        Err(Ok(Error::UnknownSigner.into()))
+    );
+    // signer_count must be unchanged.
+    assert_eq!(c.signer_count(), count_before);
+}
+
+/// Removing a signer that was previously added and then removed also returns `UnknownSigner`.
+#[test]
+fn remove_signer_already_removed_returns_typed_error() {
+    let (env, wallet, _pk) = setup();
+    let c = SmartWalletClient::new(&env, &wallet);
+    env.mock_all_auths();
+    let phone2 = Passkey::new(&env, 8);
+    c.add_signer(&phone2.id, &phone2.public_key(&env));
+    assert_eq!(c.signer_count(), 2);
+    c.remove_signer(&phone2.id);
+    assert_eq!(c.signer_count(), 1);
+    // Second removal must fail with UnknownSigner, not silently succeed.
+    assert_eq!(
+        c.try_remove_signer(&phone2.id),
+        Err(Ok(Error::UnknownSigner.into()))
+    );
+    assert_eq!(c.signer_count(), 1);
+}
+
+// --- Issue #344: signer_count never exceeds MAX_SIGNERS ---
+
+/// Adding signers up to MAX_SIGNERS fills the wallet; the (MAX_SIGNERS + 1)-th add fails with
+/// TooManySigners and signer_count stays at MAX_SIGNERS.
+#[test]
+fn signer_count_never_exceeds_max_signers() {
+    let (env, wallet, _pk) = setup();
+    let c = SmartWalletClient::new(&env, &wallet);
+    env.mock_all_auths();
+    // Fill up to MAX_SIGNERS (one signer is already registered by setup).
+    for seed in 10..(10 + MAX_SIGNERS as u8 - 1) {
+        let p = Passkey::new(&env, seed);
+        c.add_signer(&p.id, &p.public_key(&env));
+    }
+    assert_eq!(c.signer_count(), MAX_SIGNERS);
+    // One more must fail and must NOT increment the count.
+    let extra = Passkey::new(&env, 99);
+    assert_eq!(
+        c.try_add_signer(&extra.id, &extra.public_key(&env)),
+        Err(Ok(Error::TooManySigners.into()))
+    );
+    assert_eq!(c.signer_count(), MAX_SIGNERS);
+}

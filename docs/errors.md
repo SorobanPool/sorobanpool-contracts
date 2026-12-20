@@ -128,6 +128,9 @@ To add a code, take the next free number in the contract's range and add a row h
 | 704 | smart_wallet | BadCredentialId |
 | 705 | smart_wallet | SignerNotActive |
 
+`UnknownSigner` (700) is returned by `remove_signer` when the credential id has never been registered or was
+already removed. `signer_count` is not modified when this error occurs.
+
 Disputes accept at most 20 evidence hashes, including the opener's initial hash.
 The 21st hash fails with `TooMuchEvidence` (410); evidence additions after
 resolution or timeout fail with `EvidenceClosed` (414). `BadOutcome` (409) is

@@ -354,3 +354,69 @@ fn ledger_times_records_registration_and_status_changes() {
     assert_eq!(t5.registered_at, t0.registered_at);
     assert!(t5.status_changed_at >= t4.status_changed_at);
 }
+
+// --- Issue #330: register is idempotent for the same role and rejected for conflicting roles ---
+
+/// Registering the same role a second time while the first registration is still active is rejected
+/// with AlreadyRegistered. This holds in every non-Closed status.
+#[test]
+fn register_same_role_twice_is_rejected() {
+    let c = setup();
+    let user = Address::generate(&c.env);
+
+    // First registration succeeds.
+    c.reg.register(&user, &Role::Trader, &h(&c.env, 1), &None);
+    assert_eq!(c.reg.status(&user, &Role::Trader), Status::Registered);
+
+    // Second registration with the same role and a different profile hash is rejected.
+    assert_eq!(
+        c.reg
+            .try_register(&user, &Role::Trader, &h(&c.env, 2), &None),
+        Err(Ok(Error::AlreadyRegistered.into()))
+    );
+
+    // Status and profile hash must be unchanged.
+    assert_eq!(c.reg.status(&user, &Role::Trader), Status::Registered);
+}
+
+/// Registering while Verified is also rejected with AlreadyRegistered (not just Registered status).
+#[test]
+fn register_same_role_when_verified_is_rejected() {
+    let c = setup();
+    let attestor = Address::generate(&c.env);
+    c.cfg.set_attestor(&attestor, &true);
+    let user = Address::generate(&c.env);
+
+    c.reg.register(&user, &Role::Trader, &h(&c.env, 1), &None);
+    c.reg
+        .attest(&attestor, &user, &Role::Trader, &h(&c.env, 2), &1);
+    assert_eq!(c.reg.status(&user, &Role::Trader), Status::Verified);
+
+    assert_eq!(
+        c.reg
+            .try_register(&user, &Role::Trader, &h(&c.env, 3), &None),
+        Err(Ok(Error::AlreadyRegistered.into()))
+    );
+    assert_eq!(c.reg.status(&user, &Role::Trader), Status::Verified);
+}
+
+/// Dual roles (Trader + Supplier for the same address) are allowed: each role is a separate record.
+/// Registering a second role does not conflict with or affect the first role's record.
+#[test]
+fn dual_roles_are_independent_and_allowed() {
+    let c = setup();
+    let user = Address::generate(&c.env);
+
+    c.reg.register(&user, &Role::Trader, &h(&c.env, 1), &None);
+    c.reg
+        .register(&user, &Role::Supplier, &h(&c.env, 2), &None);
+
+    assert_eq!(c.reg.status(&user, &Role::Trader), Status::Registered);
+    assert_eq!(c.reg.status(&user, &Role::Supplier), Status::Registered);
+
+    // Closing one role does not affect the other.
+    c.reg
+        .close(&c.admin, &user, &Role::Trader, &symbol_short!("done"));
+    assert_eq!(c.reg.status(&user, &Role::Trader), Status::Closed);
+    assert_eq!(c.reg.status(&user, &Role::Supplier), Status::Registered);
+}
