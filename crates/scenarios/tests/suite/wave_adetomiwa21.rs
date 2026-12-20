@@ -63,3 +63,31 @@ fn the_organizer_check_comes_before_the_moq_check() {
         Some(group_buy::Error::NotOrganizer as u32)
     );
 }
+
+#[test]
+fn close_early_below_moq_is_rejected_and_succeeds_at_moq() {
+    let c = setup();
+    let pool = c.pool(0);
+    c.gb.commit(&c.trader(), &pool, &99); // MOQ is 100
+
+    assert_eq!(
+        code!(c.gb.try_close_early(&c.organizer, &pool)),
+        Some(group_buy::Error::BelowMoq as u32)
+    );
+    assert_eq!(c.gb.pool(&pool).state, PoolState::Open);
+
+    // One more unit reaches MOQ exactly and the same call now works.
+    c.gb.commit(&c.trader(), &pool, &1);
+    c.gb.close_early(&c.organizer, &pool);
+    assert_eq!(c.gb.pool(&pool).state, PoolState::Filled);
+}
+
+#[test]
+fn close_early_on_an_empty_pool_is_below_moq() {
+    let c = setup();
+    let pool = c.pool(0);
+    assert_eq!(
+        code!(c.gb.try_close_early(&c.organizer, &pool)),
+        Some(group_buy::Error::BelowMoq as u32)
+    );
+}
