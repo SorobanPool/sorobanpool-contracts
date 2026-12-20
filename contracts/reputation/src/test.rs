@@ -435,3 +435,54 @@ fn correct_range_boundaries() {
         )
         .is_err());
 }
+
+// --- Issue #337: record rejects unknown event kinds and callers without the record role ---
+
+/// Every known event kind is accepted from the authorised group_buy caller.
+/// Every unknown event kind is rejected with an error regardless of caller.
+/// An arbitrary (unregistered) caller is always rejected regardless of event kind.
+#[test]
+fn record_caller_and_event_kind_matrix() {
+    let (env, c, gb, _) = setup();
+    let who = Address::generate(&env);
+
+    // All documented event kinds must be accepted from the group_buy caller.
+    let valid_events = [
+        symbol_short!("settled"),
+        symbol_short!("failed"),
+        symbol_short!("on_time"),
+        symbol_short!("late"),
+        symbol_short!("d_open"),
+        symbol_short!("d_won"),
+        symbol_short!("d_lost"),
+        symbol_short!("short"),
+        symbol_short!("pickup"),
+    ];
+    for ev in valid_events {
+        // Should succeed: authorised caller + valid event.
+        c.record(&gb, &who, &Role::Supplier, &ev);
+    }
+
+    // Unknown event kinds must be rejected even from the authorised group_buy caller.
+    let unknown_events = [
+        symbol_short!("bogus"),
+        symbol_short!("fraud"),
+        symbol_short!("xyz"),
+    ];
+    for ev in unknown_events {
+        assert!(
+            c.try_record(&gb, &who, &Role::Supplier, &ev).is_err(),
+            "expected unknown event '{:?}' to be rejected",
+            ev
+        );
+    }
+
+    // An arbitrary caller must be rejected regardless of event kind.
+    let stranger = Address::generate(&env);
+    assert!(c
+        .try_record(&stranger, &who, &Role::Supplier, &symbol_short!("settled"))
+        .is_err());
+    assert!(c
+        .try_record(&stranger, &who, &Role::Supplier, &symbol_short!("bogus"))
+        .is_err());
+}

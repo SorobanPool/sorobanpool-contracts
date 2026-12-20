@@ -23,8 +23,10 @@ implementation over writing one.
 
 ## Decision
 `contracts/smart_wallet` implements `CustomAccountInterface`:
-- signers: up to 10 passkeys (credential id -> uncompressed secp256r1 public key); newly added signers become active after the wallet's configurable activation delay; any one active signer authorises;
-  `add_signer` / `remove_signer` need the account's own authorisation; the last signer cannot be removed;
+- signers: up to **10 passkeys** (`MAX_SIGNERS = 10`, declared in `lib.rs`);
+  `add_signer` fails with `TooManySigners` (703) when this limit is already reached and `signer_count` never
+  exceeds 10; newly added signers become active after the wallet's configurable activation delay; any one
+  active signer authorises; `add_signer` / `remove_signer` need the account's own authorisation; the last signer cannot be removed;
 - `__check_auth` rejects malformed client data and non-`webauthn.get` assertions through the verifier, then looks up the passkey by credential id and calls
   `stellar_accounts::verifiers::webauthn::verify` (v0.8.0), which checks the `webauthn.get` type, that the
   challenge is exactly the Soroban signature payload, user-present and user-verified flags, backup flags, and the
