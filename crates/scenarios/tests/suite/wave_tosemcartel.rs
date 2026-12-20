@@ -72,3 +72,41 @@ fn settle_waits_for_the_dispute_window_to_close() {
     c.gb.settle(&pool);
     assert_eq!(c.gb.pool(&pool).state, PoolState::Settled);
 }
+
+#[test]
+fn claim_refund_is_rejected_while_the_pool_is_not_final() {
+    let c = setup();
+    let not_final = Some(group_buy::Error::NotFinal as u32);
+
+    // Open
+    let open_pool = c.pool(0);
+    let m = c.trader();
+    c.gb.commit(&m, &open_pool, &10);
+    assert_eq!(code!(c.gb.try_claim_refund(&m, &open_pool)), not_final);
+
+    // Delivered in full but not settled yet.
+    let pool = c.pool(0);
+    let members = c.fill_standard(pool);
+    c.deliver(pool, 420);
+    assert_eq!(code!(c.gb.try_claim_refund(&members[0], &pool)), not_final);
+}
+
+#[test]
+fn claim_refund_waits_for_shortfall_allocation_and_settlement() {
+    let c = setup();
+    let pool = c.pool(0);
+    let members = c.fill_standard(pool);
+    c.deliver(pool, 400); // 20 units short
+    let not_final = Some(group_buy::Error::NotFinal as u32);
+
+    // Allocation has not run and the pool is still Delivered.
+    assert_eq!(code!(c.gb.try_claim_refund(&members[0], &pool)), not_final);
+
+    c.advance(48 * 3600);
+    assert!(c.gb.allocate_shortfall(&pool, &10));
+    // Allocation alone does not make the pool final.
+    assert_eq!(code!(c.gb.try_claim_refund(&members[0], &pool)), not_final);
+
+    c.gb.settle(&pool);
+    assert!(c.gb.claim_refund(&members[0], &pool) > 0);
+}
