@@ -148,3 +148,83 @@ fn one_unit_below_moq_expires_and_refunds_instead() {
     assert_eq!(c.gb.pool(&pool).state, PoolState::Expired);
     assert!(c.gb.claim_refund(&member, &pool) > 0);
 }
+
+fn enable_advance(c: &Ctx) {
+    let mut p = c.cfg.get_params();
+    p.advance_enabled = true;
+    p.supplier_advance_bp.set(0, 2000);
+    c.cfg.set_params(&p);
+}
+
+/// 10% of the 420 units at the 0.80 USDC final price.
+const ADVANCE: i128 = 420 * (USDC * 8 / 10) / 10;
+
+fn accepted_with_advance(c: &Ctx) -> u64 {
+    let pool = c.pool(0);
+    c.fill_standard(pool);
+    c.gb.accept(&c.supplier, &pool, &1000);
+    pool
+}
+
+#[test]
+fn two_pools_reserve_from_one_bond_until_it_runs_out() {
+    let c = setup();
+    enable_advance(&c);
+    c.bond.deposit(&c.supplier, &(100 * USDC));
+
+    let a = accepted_with_advance(&c);
+    assert_eq!(c.bond.bond_of(&c.supplier), (100 * USDC, ADVANCE));
+    let b = accepted_with_advance(&c);
+    assert_eq!(c.bond.bond_of(&c.supplier), (100 * USDC, 2 * ADVANCE));
+
+    // A third pool no longer fits in what is free (100 - 2 * 33.6 USDC).
+    let third = c.pool(0);
+    c.fill_standard(third);
+    assert!(c.gb.try_accept(&c.supplier, &third, &1000).is_err());
+    assert_eq!(c.gb.pool(&third).state, PoolState::Filled);
+    assert_eq!(c.bond.bond_of(&c.supplier), (100 * USDC, 2 * ADVANCE));
+
+    // Settling the first pool releases only its own reservation.
+    c.gb.dispatch(&c.supplier, &a, &None);
+    c.gb.confirm_delivery(&c.organizer, &a, &420, &h(&c.env, 5));
+    c.advance(48 * 3600);
+    c.gb.settle(&a);
+    assert_eq!(c.bond.bond_of(&c.supplier), (100 * USDC, ADVANCE));
+    assert_eq!(c.gb.pool(&b).advance_paid, ADVANCE);
+
+    // The freed bond now covers a new pool (the third one's acceptance window has passed).
+    accepted_with_advance(&c);
+    assert_eq!(c.bond.bond_of(&c.supplier), (100 * USDC, 2 * ADVANCE));
+}
+
+#[test]
+fn a_failed_pool_slashes_only_its_own_advance_and_the_other_keeps_its_reservation() {
+    let c = setup();
+    enable_advance(&c);
+    c.bond.deposit(&c.supplier, &(100 * USDC));
+    let a = accepted_with_advance(&c);
+    let b = accepted_with_advance(&c);
+
+    c.advance(5 * DAY + 2 * DAY + 1);
+    c.gb.fail_delivery(&a);
+
+    assert_eq!(c.gb.pool(&a).state, PoolState::Failed);
+    // Pool A's advance left the bond; pool B's is still reserved against what remains.
+    assert_eq!(c.bond.bond_of(&c.supplier), (100 * USDC - ADVANCE, ADVANCE));
+    assert_eq!(c.gb.pool(&b).advance_paid, ADVANCE);
+    assert_eq!(c.gb.pool(&b).state, PoolState::Accepted);
+}
+
+#[test]
+fn only_the_free_part_of_a_shared_bond_can_be_withdrawn() {
+    let c = setup();
+    enable_advance(&c);
+    c.bond.deposit(&c.supplier, &(100 * USDC));
+    accepted_with_advance(&c);
+    accepted_with_advance(&c);
+
+    let free = 100 * USDC - 2 * ADVANCE;
+    assert!(c.bond.try_withdraw(&c.supplier, &(free + 1)).is_err());
+    c.bond.withdraw(&c.supplier, &free);
+    assert_eq!(c.bond.bond_of(&c.supplier), (2 * ADVANCE, 2 * ADVANCE));
+}
